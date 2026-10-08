@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+
+# Receiver location (privacy: never commit)
+config.local.toml
+
+# Recordings and synthetic IQ files (see data/README.md for sources)
+data/*.bin
+
+# Live output written by `python -m adsb run --json public/data`
+public/data/
+
+# Python and tool caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/

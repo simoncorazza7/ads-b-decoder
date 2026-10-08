@@ -1,0 +1,391 @@
+# CLAUDE.md: ADS-B / Mode S decoder
+
+A from-scratch 1090 MHz decoder. Raw RTL-SDR IQ samples go in; a live aircraft table, an `aircraft.json` feed and a web map come out. It is built without hardware, against a recorded sample file and synthetic signals. Live RTL-SDR input comes last.
+
+- **Owner:** Simon, a mechatronics student who is comfortable with Python, C++, signals and controls but new to Mode S. This project is for learning the protocol, so clarity beats cleverness.
+- **Timebox:** milestones M0–M7 done by 2026-10-22. M8 waits for hardware.
+
+## Working rules
+
+1. **Plan, then build.** Start each milestone by proposing a short plan (files, functions, tests), and wait for approval before writing code. Work through the milestones in order.
+2. **Write tests first** for anything that touches bits. Every decoder and encoder function gets unit tests.
+3. **Treat the referees as ground truth.** pyModeS (for field decoding) and dump1090 (for demodulation) define correct behaviour.
+   - When we disagree with a referee, fix our code.
+   - Never edit expected values, loosen tolerances or skip tests to get a pass.
+   - If you think a referee or test vector is wrong, stop and explain why instead.
+4. **Make small, green commits.** Run `pytest` and `ruff check` before every commit. Commit after each passing step, with a message saying what changed and why.
+5. **Explain the tricky parts.** CPR, CRC syndromes, Gillham altitude and the demodulator heuristics each get a docstring that explains the idea and points to the relevant reference section.
+6. **Ask before adding dependencies** beyond the ones listed below.
+7. **Receive only.** Nothing in this repo transmits or drives a transmitter. Synthetic signals are only ever written to files.
+8. **Stay cross-platform.** The main machine runs Windows, so:
+   - use `pathlib`
+   - write no bash-only scripts
+   - use commands that work in any shell
+9. **Keep the status checklist at the bottom current.** Tick a milestone only when every one of its acceptance criteria passes.
+
+## Stack and commands
+
+- **Runtime:** Python ≥ 3.11 and NumPy. Later, optionally: Numba (M6) and pyrtlsdr (M8).
+- **Dev only:** pytest, hypothesis, ruff, matplotlib, pyModeS ≥ 3.6.
+- **Web map:** a single static `public/index.html` that loads Leaflet from a CDN, with no build step.
+
+**pyModeS is a test-only referee; never import it from `adsb/`.** It is version 3, which replaced the v2 per-field functions (`pms.adsb.callsign()` and friends) with a single call. Most tutorials online still show v2. The calls to use:
+
+- `pyModeS.decode(hex)` returns a dict with keys such as `crc_valid`, `typecode`, `callsign`, `altitude`, `cpr_format`, `cpr_lat`, `cpr_lon`, `groundspeed`, `track`, `vertical_rate`, `heading` and `airspeed`.
+- `pyModeS.decode(list_of_hex, timestamps=[...])` decodes a batch and pairs even/odd CPR frames into positions.
+- `pyModeS.decode(hex, reference=(lat, lon))` does single-message local position decoding.
+- `groundspeed` is reported as an integer, so compare our value within 1 kt.
+
+Planned CLI (keep this list in sync as commands are built):
+
+```
+pip install -e ".[dev]"
+pytest -q
+ruff check .
+ruff format .
+python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
+python -m adsb run --ifile data/modes1.bin --json public/data
+python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
+python -m adsb serve                                # static server for public/
+```
+
+## Layout
+
+```
+adsb/
+  __main__.py     CLI: decode | run | synth | serve
+  io.py           IQ sources (file, stdin, later RTL-SDR); chunking with overlap
+  demod.py        magnitude, noise floor, preamble detection, bit slicing, RSSI
+  crc.py          CRC-24, syndrome table, single-bit correction
+  message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
+  bits.py         1-indexed bit-field helpers
+  decode/         ident.py, altitude.py, position.py (CPR), velocity.py
+  encode/         encoders for the same message types
+  tracker.py      aircraft table, CPR pairing, sanity checks, expiry
+  output.py       AVR lines, aircraft.json writer
+  synth.py        synthetic IQ generator and traffic scenarios
+public/index.html
+tests/            vectors.py, golden/, test_*.py
+docs/             plots and investigation notes
+data/             recordings (large files gitignored); data/README.md records sources
+config.toml       defaults; config.local.toml (gitignored) holds the receiver location
+```
+
+## Conventions
+
+- **Messages:** internally a message is a Python `int` plus its bit length. Hex strings (uppercase) appear only at I/O boundaries.
+- **Bit fields:** read them with helpers that use **1-indexed, inclusive** positions, numbered exactly as the references number them, so the code reads like the spec (`me_bits(msg, 23, 39)`).
+- **Units:** use protocol units throughout (feet, knots, ft/min, degrees), and put the unit in identifiers (`alt_baro_ft`, `gs_kt`). JSON output uses readsb's field names.
+- **Timestamps:** for file input, derive time from the sample index (÷ 2,000,000) so replays are deterministic. Live input uses the wall clock.
+- **Positions:** WGS-84 degrees, with longitude wrapped into [−180, 180).
+- **Code style:** type hints everywhere, dataclasses for messages and aircraft state, and no global state.
+- **Privacy:** the receiver location never goes in git. Read it from `config.local.toml`.
+
+## Protocol essentials
+
+If anything here disagrees with the references, the references win. They are:
+
+- *The 1090 Megahertz Riddle* by Junzi Sun, free at mode-s.org
+- the pyModeS source
+- the dump1090 and readsb sources
+
+**Signal.** RTL-SDR raw files hold interleaved unsigned 8-bit I/Q centred near 127.5, sampled at 2.0 MS/s, so one sample is 0.5 µs. Magnitude is `sqrt((I-127.5)**2 + (Q-127.5)**2)`.
+
+**Preamble.**
+
+- Four 0.5 µs pulses start at 0, 1.0, 3.5 and 4.5 µs.
+- At 2 MS/s, the high samples sit at offsets 0, 2, 7 and 9. The low ones sit at 1, 3–6, 8 and 10–15.
+- Data starts at offset 16.
+- Real signals aren't sample-aligned, so energy spills into neighbouring samples. Messages about half a sample off are the hard case. Once a first version works, study how dump1090 and readsb handle them.
+
+**Bits.** Bits use pulse-position modulation at 1 µs per bit, so 2 samples per bit. If the first sample is greater than the second, the bit is 1; otherwise it is 0. Keep `abs(a - b)` for each bit as a confidence score.
+
+**Length.** The DF is bits 1–5. If DF ≥ 16 the message is 112 bits; otherwise it is 56 bits.
+
+**DF17/18 layout.**
+
+| Bits | Field |
+|---|---|
+| 1–5 | DF |
+| 6–8 | CA/CF |
+| 9–32 | ICAO address |
+| 33–88 | ME |
+| 89–112 | PI (parity) |
+
+**CRC-24.** The generator is `0x1FFF409`. Polynomial division of a whole valid DF17/18 message, parity included, leaves remainder 0.
+
+- **DF11:** the parity can carry an interrogator ID in its low bits. Follow dump1090-fa's and readsb's acceptance rule.
+- **DF0/4/5/16/20/21 (stretch):** these use address/parity, so the remainder *is* the ICAO address. Accept only addresses already confirmed by a DF11 or DF17.
+- **Error correction:** the CRC is linear, so a single-bit error's remainder (its syndrome) identifies the bit.
+  - Precompute one syndrome per bit position.
+  - Never correct bits 1–5 (the DF).
+  - Count corrected messages separately.
+  - Do no 2-bit correction.
+
+**Type codes (ME bits 1–5).**
+
+| Type code | Meaning |
+|---|---|
+| 1–4 | identification |
+| 5–8 | surface position |
+| 9–18 | airborne position (baro altitude) |
+| 19 | airborne velocity |
+| 20–22 | airborne position (GNSS height) |
+| 28 | aircraft status |
+| 29 | target state and status |
+| 31 | operational status |
+
+**Identification (TC 1–4).**
+
+- ME 6–8 is the emitter category.
+- ME 9–56 holds eight 6-bit characters: 1–26 → A–Z, 32 → space, 48–57 → 0–9. Any other value is invalid.
+- Strip trailing spaces.
+
+**Airborne position (TC 9–18).**
+
+| ME bits | Field |
+|---|---|
+| 9–20 | altitude |
+| 21 | T |
+| 22 | F (0 even, 1 odd) |
+| 23–39 | LAT-CPR |
+| 40–56 | LON-CPR |
+
+**Altitude (12-bit field).** Bit 8 of the field is Q.
+
+- If Q = 1, delete it and read the remaining 11 bits as N. Altitude = `25*N - 1000` ft.
+- If Q = 0, the altitude is Gillham-coded in 100 ft steps. Do this case last, and check it against pyModeS.
+- All zeros means unavailable.
+
+**CPR (airborne).** These formulas were checked against pyModeS on 3,000 random positions across all four hemispheres. `mod` means floor modulo (Python `%`), never C's `fmod`; the difference matters for negative coordinates.
+
+```
+NZ = 15;  dlat_even = 360/60;  dlat_odd = 360/59
+lat_e, lon_e, lat_o, lon_o = CPR field / 2**17            # fractions in [0, 1)
+
+NL(lat) = floor(2*pi / acos(1 - (1 - cos(pi/(2*NZ))) / cos(pi*abs(lat)/180)**2))
+          with NL(0) = 59, NL(±87) = 2, NL(|lat| > 87) = 1
+
+Global decode: one even + one odd frame, same aircraft, at most 10 s apart
+  j        = floor(59*lat_e - 60*lat_o + 0.5)
+  Lat_even = dlat_even * ((j mod 60) + lat_e)            # if >= 270: -= 360
+  Lat_odd  = dlat_odd  * ((j mod 59) + lat_o)            # if >= 270: -= 360
+  if NL(Lat_even) != NL(Lat_odd): discard the pair         # straddles a zone boundary
+  even newer: Lat = Lat_even; nl = NL(Lat); ni = max(nl, 1);     frac = lon_e
+  odd newer:  Lat = Lat_odd;  nl = NL(Lat); ni = max(nl - 1, 1); frac = lon_o
+  m   = floor(lon_e*(nl - 1) - lon_o*nl + 0.5)
+  Lon = (360/ni) * ((m mod ni) + frac)                     # if >= 180: -= 360
+
+Local decode: one frame, reference within 180 NM; i = 0 even, 1 odd
+  dlat = 360/(60 - i)
+  j    = floor(lat_ref/dlat) + floor((lat_ref mod dlat)/dlat - lat_cpr + 0.5)
+  Lat  = dlat * (j + lat_cpr)
+  dlon = 360/max(NL(Lat) - i, 1)
+  m    = floor(lon_ref/dlon) + floor((lon_ref mod dlon)/dlon - lon_cpr + 0.5)
+  Lon  = dlon * (m + lon_cpr)                              # wrap into [-180, 180)
+
+Encode (for synthetic data and round-trip tests); i = 0 even, 1 odd
+  dlat = 360/(60 - i)
+  yz   = floor(2**17 * (lat mod dlat)/dlat + 0.5)
+  rlat = dlat * (yz/2**17 + floor(lat/dlat))
+  dlon = 360/max(NL(rlat) - i, 1)
+  xz   = floor(2**17 * (lon mod dlon)/dlon + 0.5)
+  LAT-CPR = yz mod 2**17;  LON-CPR = xz mod 2**17
+```
+
+Position policy:
+
+- An aircraft's first fix must come from a global decode. After that, local decoding against its last known position is fine.
+- Every new fix must pass a speed sanity check against the previous one. Document the threshold.
+
+**Velocity (TC 19).** The subtype is in ME 6–8.
+
+Subtypes 1–2 carry ground speed (subtype 2 is supersonic: multiply by 4).
+
+| ME bits | Field |
+|---|---|
+| 14 | E-W sign (1 = west) |
+| 15–24 | E-W speed |
+| 25 | N-S sign (1 = south) |
+| 26–35 | N-S speed |
+
+Each speed is value − 1 kt, and 0 means unavailable. Then `gs = hypot(v_e, v_n)` and `track = degrees(atan2(v_e, v_n)) mod 360`.
+
+Subtypes 3–4 carry airspeed (subtype 4: multiply by 4).
+
+| ME bits | Field |
+|---|---|
+| 14 | heading-available flag |
+| 15–24 | heading × 360/1024 (magnetic) |
+| 25 | airspeed type (0 IAS, 1 TAS) |
+| 26–35 | airspeed − 1 kt |
+
+All subtypes share the vertical-rate fields.
+
+| ME bits | Field |
+|---|---|
+| 36 | vertical-rate source (0 GNSS, 1 baro) |
+| 37 | sign (1 = descending) |
+| 38–46 | rate: (value − 1) × 64 ft/min, 0 = unavailable |
+
+## Test vectors
+
+All of these were verified against pyModeS 3.6, and every message has CRC remainder 0.
+
+| Message | Expected |
+|---|---|
+| `8D4840D6202CC371C32CE0576098` | DF17, ICAO `4840D6`, TC 4, callsign `KLM1023` |
+| `8D40621D58C382D690C8AC2863A7` | ICAO `40621D`, TC 11, even, LAT-CPR 93000, LON-CPR 51372, 38,000 ft |
+| `8D40621D58C386435CC412692AD6` | same aircraft, odd, LAT-CPR 74158, LON-CPR 50194, 38,000 ft |
+| the pair above, even frame newer | lat 52.2572021, lon 3.9193726 |
+| the pair above, odd frame newer | lat 52.2657802, lon 3.9389125 |
+| even frame alone, reference (52.258, 3.918) | lat 52.2572021, lon 3.9193726 |
+| `8D485020994409940838175B284F` | TC 19 subtype 1: v_e −8, v_n −159 kt → gs 159.20 kt, track 182.880°, −832 ft/min (GNSS) |
+| `8DA05F219B06B6AF189400CBC33F` | TC 19 subtype 3: heading 243.984°, TAS 375 kt, −2304 ft/min (baro) |
+
+Beyond these, the broader check is agreement with pyModeS on every message we decode from recordings and synthetic files.
+
+## Milestones
+
+Each milestone ends with tests green, ruff clean, a commit, and its box ticked.
+
+### M0 Scaffolding
+
+Build:
+- the package skeleton and a CLI stub
+- `pyproject.toml` with the deps, plus pytest and ruff config
+- `tests/vectors.py` and `config.toml`
+
+Data: copy `testfiles/modes1.bin` from the antirez/dump1090 repo into `data/`, and record its source and licence in `data/README.md`.
+
+Done when:
+- [ ] `pytest` runs
+- [ ] `python -m adsb --help` runs
+
+### M1 CRC and framing
+
+Build:
+- CRC-24 and the syndrome table
+- single-bit correction
+- DF, length and ICAO extraction
+- the per-DF CRC policy
+
+Done when:
+- [ ] Every vector has remainder 0.
+- [ ] Flipping any single bit outside bits 1–5 of a valid DF17 gets corrected back exactly.
+- [ ] An exhaustive test over all 6,216 two-bit error patterns shows that none is miscorrected by the single-bit corrector. (This was checked when the spec was written; none should be.)
+
+### M2 Field decoders and encoders
+
+Build:
+- decoders for identification, altitude (Q = 1), position fields, CPR (global and local) and velocity subtypes 1–4
+- type-code dispatch
+- encoders for the same types
+
+Done when:
+- [ ] All vectors pass.
+- [ ] Hypothesis encode → decode round trips pass for every type.
+- [ ] CPR round trips land within 10 m for |lat| < 80°. Rejecting a pair at a zone boundary is fine; returning a wrong position never is.
+- [ ] Messages from our encoders also decode correctly in pyModeS.
+
+### M3 Synthetic signal generator (files only)
+
+Build:
+- PPM bursts at an oversampled rate (for example 20 MS/s), low-passed and decimated to 2 MS/s
+- impairments: random sub-sample timing, random carrier phase, small frequency offsets, complex Gaussian noise at a set SNR, and optional overlapping messages
+- quantization to RTL-SDR-style 8-bit I/Q
+- a scenario mode: N aircraft on simple paths around the receiver, at realistic rates (position and velocity about 2 Hz each, identification about 0.2 Hz)
+
+Done when:
+- [ ] Generated files load in our reader.
+- [ ] If dump1090 is built, it decodes a clean high-SNR file.
+
+### M4 Demodulator
+
+Build:
+- a chunked reader whose chunks overlap by at least one long message (240 samples)
+- a noise-floor estimate, preamble detection and bit slicing
+- a CRC filter
+- RSSI in dBFS
+- AVR output (`*<hex>;`)
+
+Golden list: run dump1090 once, under WSL or on any Linux box, to produce the expected output. Its default single-bit fixing matches our policy.
+
+```
+./dump1090 --ifile data/modes1.bin --raw > tests/golden/modes1_dump1090.txt
+```
+
+Done when:
+- [ ] We recover at least 95% of the golden CRC-valid messages, and each miss is investigated in `docs/`.
+- [ ] 100% of our output passes CRC.
+- [ ] We decode at least 99% of messages in high-SNR synthetic files.
+- [ ] A decode-rate-vs-SNR plot is saved in `docs/`.
+
+### M5 Tracker and outputs
+
+Build:
+- an aircraft table keyed by ICAO, with even/odd CPR buffers and timestamps
+- the global-then-local position policy, using the receiver location as a local-decode reference
+- the speed sanity check, and expiry after 60 s of silence
+- `aircraft.json`, written atomically (temp file, then `os.replace`) every second with readsb field names: `hex`, `flight`, `alt_baro`, `gs`, `track`, `baro_rate`, `lat`, `lon`, `seen`, `seen_pos`, `messages`, `rssi`, `category`
+- a terminal table view (`--interactive`)
+
+Done when:
+- [ ] Every aircraft in a synthetic scenario is tracked within 10 m of ground truth.
+- [ ] Positions on `modes1.bin` match pyModeS batch mode fed the same messages and timestamps, with any difference explained.
+- [ ] A snapshot test covers `aircraft.json`.
+
+### M6 Real-time performance
+
+Build:
+- a benchmark measuring samples per second on a 60 s synthetic recording
+- optimizations in this order: profile first, then vectorize preamble detection and slicing with NumPy, and use Numba only if that isn't enough
+
+Keep the straightforward implementation as the reference. The fast path must produce identical messages on every test file.
+
+Done when:
+- [ ] Throughput is at least 3× real time (6 MS/s) on Simon's laptop.
+
+### M7 Web map
+
+Build:
+- `public/index.html`, a Leaflet map that polls `data/aircraft.json` every second
+- icons rotated to track, with callsign and altitude labels
+- a receiver marker with range rings, and short trails
+- serving via `python -m adsb serve`
+
+Done when:
+- [ ] Replaying a synthetic scenario shows smooth, correctly placed traffic.
+
+### M8 Live input (once an RTL-SDR arrives)
+
+Build:
+- reading from stdin: `rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin`
+- optionally, reading directly via pyrtlsdr
+
+On Windows, pipe in cmd or WSL, because older PowerShell versions corrupt binary pipes.
+
+Done when:
+- [ ] It runs live for an hour without crashing, with a steady message rate.
+
+### Stretch goals, in rough priority
+
+1. Gillham altitude.
+2. DF4/5/20/21 address/parity and 13-bit altitude.
+3. TC 28, 29 and 31.
+4. Comm-B BDS 4,0, 5,0 and 6,0 inference, for wind and temperature from aircraft (see the Riddle).
+5. A polar range plot by bearing.
+6. SBS-1 (port 30003) output.
+7. Pointing the LED flight display at our `aircraft.json`.
+
+## Status
+
+- [ ] M0 Scaffolding
+- [ ] M1 CRC and framing
+- [ ] M2 Field decoders and encoders
+- [ ] M3 Synthetic signal generator
+- [ ] M4 Demodulator
+- [ ] M5 Tracker and outputs
+- [ ] M6 Real-time performance
+- [ ] M7 Web map
+- [ ] M8 Live input
