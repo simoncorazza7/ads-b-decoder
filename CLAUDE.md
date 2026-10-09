@@ -34,6 +34,7 @@ A from-scratch 1090 MHz decoder. Raw RTL-SDR IQ samples go in; a live aircraft t
 - `pyModeS.decode(hex)` returns a dict with keys such as `crc_valid`, `typecode`, `callsign`, `altitude`, `cpr_format`, `cpr_lat`, `cpr_lon`, `groundspeed`, `track`, `vertical_rate`, `heading` and `airspeed`.
 - `pyModeS.decode(list_of_hex, timestamps=[...])` decodes a batch and pairs even/odd CPR frames into positions. It returns one dict per message, and once a pair resolves it puts the position on *both* frames of the pair, so read the newer frame's entry.
 - `pyModeS.decode(hex, reference=(lat, lon))` does single-message local position decoding.
+- `from pyModeS import util`: `util.crc(hex)`, `util.icao(hex)` and `util.df(hex)` give any message's CRC remainder, address and DF. For address/parity DFs, `icao` is the remainder.
 - `groundspeed` is reported as an integer, so compare our value within 1 kt.
 
 Planned CLI (keep this list in sync as commands are built):
@@ -273,9 +274,9 @@ Build:
 - the per-DF CRC policy
 
 Done when:
-- [ ] Every vector has remainder 0.
-- [ ] Flipping any single bit outside bits 1–5 of a valid DF17 gets corrected back exactly.
-- [ ] An exhaustive test over all 6,216 two-bit error patterns shows that none is miscorrected by the single-bit corrector. (This was checked when the spec was written; none should be.)
+- [x] Every vector has remainder 0.
+- [x] Flipping any single bit outside bits 1–5 of a valid DF17 gets corrected back exactly.
+- [x] An exhaustive test over all 6,216 two-bit error patterns shows that none is miscorrected by the single-bit corrector. (This was checked when the spec was written; none should be.)
 
 ### M2 Field decoders and encoders
 
@@ -383,7 +384,7 @@ Done when:
 ## Status
 
 - [x] M0 Scaffolding
-- [ ] M1 CRC and framing
+- [x] M1 CRC and framing
 - [ ] M2 Field decoders and encoders
 - [ ] M3 Synthetic signal generator
 - [ ] M4 Demodulator
