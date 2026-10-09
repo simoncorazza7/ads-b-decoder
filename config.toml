@@ -1,0 +1,17 @@
+# Shared defaults, committed to git.
+# Machine-specific settings, including the receiver location, go in
+# config.local.toml, which is gitignored. See config.local.example.toml.
+
+[input]
+# RTL-SDR sample rate: one sample is 0.5 us, so two samples per Mode S bit.
+sample_rate_hz = 2_000_000
+
+[tracker]
+# An even/odd CPR pair is only decoded globally if the frames are this close.
+cpr_pair_max_age_s = 10
+# Drop an aircraft after this long without any message.
+aircraft_expiry_s = 60
+
+[output]
+json_dir = "public/data"
+json_interval_s = 1

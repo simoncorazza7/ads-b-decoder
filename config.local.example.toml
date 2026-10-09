@@ -1,0 +1,9 @@
+# Copy this file to config.local.toml (gitignored) and set your receiver location.
+# Keep the placeholder here: a real location must never be committed.
+#
+# The location is the CPR local-decode reference (M5) and the centre of the
+# web map's range rings (M7).
+
+[receiver]
+lat_deg = 0.0
+lon_deg = 0.0
