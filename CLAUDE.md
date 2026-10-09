@@ -32,13 +32,15 @@ A from-scratch 1090 MHz decoder. Raw RTL-SDR IQ samples go in; a live aircraft t
 **pyModeS is a test-only referee; never import it from `adsb/`.** It is version 3, which replaced the v2 per-field functions (`pms.adsb.callsign()` and friends) with a single call. Most tutorials online still show v2. The calls to use:
 
 - `pyModeS.decode(hex)` returns a dict with keys such as `crc_valid`, `typecode`, `callsign`, `altitude`, `cpr_format`, `cpr_lat`, `cpr_lon`, `groundspeed`, `track`, `vertical_rate`, `heading` and `airspeed`.
-- `pyModeS.decode(list_of_hex, timestamps=[...])` decodes a batch and pairs even/odd CPR frames into positions.
+- `pyModeS.decode(list_of_hex, timestamps=[...])` decodes a batch and pairs even/odd CPR frames into positions. It returns one dict per message, and once a pair resolves it puts the position on *both* frames of the pair, so read the newer frame's entry.
 - `pyModeS.decode(hex, reference=(lat, lon))` does single-message local position decoding.
 - `groundspeed` is reported as an integer, so compare our value within 1 kt.
 
 Planned CLI (keep this list in sync as commands are built):
 
 ```
+py -3.14 -m venv .venv                              # macOS/Linux: python3 -m venv .venv
+.venv\Scripts\activate                              # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q
 ruff check .
@@ -259,8 +261,8 @@ Build:
 Data: copy `testfiles/modes1.bin` from the antirez/dump1090 repo into `data/`, and record its source and licence in `data/README.md`.
 
 Done when:
-- [ ] `pytest` runs
-- [ ] `python -m adsb --help` runs
+- [x] `pytest` runs
+- [x] `python -m adsb --help` runs
 
 ### M1 CRC and framing
 
@@ -380,7 +382,7 @@ Done when:
 
 ## Status
 
-- [ ] M0 Scaffolding
+- [x] M0 Scaffolding
 - [ ] M1 CRC and framing
 - [ ] M2 Field decoders and encoders
 - [ ] M3 Synthetic signal generator
