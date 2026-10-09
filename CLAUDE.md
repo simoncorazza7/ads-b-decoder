@@ -52,6 +52,7 @@ python -m adsb run --ifile data/modes1.bin --json public/data
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # static server for public/
+python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 ```
 
 ## Layout
@@ -333,9 +334,9 @@ Expected differences, to note rather than chase:
 
 Done when:
 - [ ] We recover at least 95% of the golden CRC-valid messages, and each miss is investigated in `docs/`.
-- [ ] 100% of our output passes CRC.
-- [ ] We decode at least 99% of messages in high-SNR synthetic files. "High SNR" means 20 dB (as defined in `adsb/synth.py`), measured on messages that don't overlap another one: 2,000 given messages with random timing, phase and frequency offset, plus the non-overlapping messages of a 20-aircraft scenario. Report the decode rate of overlapping messages separately.
-- [ ] A decode-rate-vs-SNR plot is saved in `docs/`.
+- [x] 100% of our output passes CRC.
+- [x] We decode at least 99% of messages in high-SNR synthetic files. "High SNR" means 20 dB (as defined in `adsb/synth.py`), measured on messages that don't overlap another one: 2,000 given messages with random timing, phase and frequency offset, plus the non-overlapping messages of a 20-aircraft scenario. Report the decode rate of overlapping messages separately.
+- [x] A decode-rate-vs-SNR plot is saved in `docs/`. (`docs/m4_synthetic.md`: 99.90% of 2,000 given messages and 99.80% of non-overlapping scenario messages at 20 dB.)
 
 ### M5 Tracker and outputs
 
