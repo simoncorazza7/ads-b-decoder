@@ -1,0 +1,245 @@
+"""The aircraft table: fields, counters, the position policy, receiver checks and expiry."""
+
+import math
+
+import pytest
+
+from adsb.decode import decode_extended_squitter
+from adsb.decode.position import cpr_global, cpr_local
+from adsb.demod import Demodulated
+from adsb.encode import encode_all_call, encode_extended_squitter
+from adsb.encode.ident import identification_me
+from adsb.encode.position import airborne_position_me, cpr_encode
+from adsb.encode.velocity import air_velocity_me, ground_velocity_me
+from adsb.message import check_message
+from adsb.tracker import (
+    LOCAL_REF_MAX_AGE_S,
+    MAX_REJECTIONS,
+    NON_ICAO,
+    PAIR_WINDOW_S,
+    Fix,
+    Tracker,
+)
+from tests.geo import distance_m
+
+ICAO = 0x4840D6
+HOME = (52.0, 4.5)  # a public test location
+NEAR = (52.30, 4.80)  # about 21 NM from HOME
+
+
+def received(msg: int, t_s: float, nbits: int = 112, rssi: float = -20.0) -> Demodulated:
+    message = check_message(msg, nbits, frozenset({ICAO}))
+    assert message is not None
+    return Demodulated(
+        sample=round(t_s * 2e6),
+        phase=0.0,
+        t_s=t_s,
+        message=message,
+        rssi_dbfs=rssi,
+        confidence=10.0,
+    )
+
+
+def feed(
+    tracker: Tracker, msg: int, t_s: float, nbits: int = 112, rssi: float = -20.0
+) -> Fix | None:
+    d = received(msg, t_s, nbits, rssi)
+    return tracker.update(d, decode_extended_squitter(d.message))
+
+
+def position(lat: float, lon: float, *, odd: bool, alt_ft: float = 38000, icao: int = ICAO) -> int:
+    return encode_extended_squitter(icao, airborne_position_me(lat, lon, alt_ft, odd=odd))
+
+
+def fix_pair(tracker: Tracker, lat: float, lon: float, t_s: float) -> Fix | None:
+    """An even frame at t_s and an odd one 0.5 s later, both at (lat, lon)."""
+    feed(tracker, position(lat, lon, odd=False), t_s)
+    return feed(tracker, position(lat, lon, odd=True), t_s + 0.5)
+
+
+# --- Fields and counters ----------------------------------------------------
+
+
+def test_identification_sets_flight_and_category() -> None:
+    tracker = Tracker()
+    feed(
+        tracker, encode_extended_squitter(ICAO, identification_me("KLM1023", tc=4, category=3)), 1.0
+    )
+    a = tracker.aircraft[ICAO]
+    assert (a.callsign, a.category) == ("KLM1023", "A3")
+
+
+def test_damaged_callsign_is_ignored() -> None:
+    tracker = Tracker()
+    feed(tracker, encode_extended_squitter(ICAO, identification_me("KLM1023")), 1.0)
+    me = identification_me("KLM1023") & ~(0b111111 << 30) | (27 << 30)  # an invalid code
+    feed(tracker, encode_extended_squitter(ICAO, me), 2.0)
+    assert tracker.aircraft[ICAO].callsign == "KLM1023"
+
+
+def test_velocity_and_altitude() -> None:
+    tracker = Tracker()
+    feed(
+        tracker,
+        encode_extended_squitter(
+            ICAO, ground_velocity_me(-8, -159, vrate_fpm=-832, vrate_source="BARO")
+        ),
+        1.0,
+    )
+    feed(tracker, position(*NEAR, odd=False, alt_ft=24275), 1.5)
+    a = tracker.aircraft[ICAO]
+    assert a.gs_kt == pytest.approx(math.hypot(8, 159))
+    assert a.track_deg == pytest.approx(182.880, abs=1e-3)
+    assert (a.baro_rate_fpm, a.alt_baro_ft) == (-832, 24275)
+
+
+def test_gnss_vertical_rate_is_not_a_baro_rate() -> None:
+    tracker = Tracker()
+    feed(
+        tracker,
+        encode_extended_squitter(
+            ICAO, ground_velocity_me(10, 10, vrate_fpm=640, vrate_source="GNSS")
+        ),
+        1.0,
+    )
+    assert tracker.aircraft[ICAO].baro_rate_fpm is None
+
+
+def test_air_velocity_can_carry_a_baro_rate() -> None:
+    tracker = Tracker()
+    me = air_velocity_me(90.0, 300, airspeed_type="TAS", vrate_fpm=-1024, vrate_source="BARO")
+    feed(tracker, encode_extended_squitter(ICAO, me), 1.0)
+    assert tracker.aircraft[ICAO].baro_rate_fpm == -1024
+
+
+def test_messages_and_rssi_as_a_power_average_of_the_last_eight() -> None:
+    tracker = Tracker()
+    feed(tracker, encode_all_call(ICAO), 1.0, nbits=56, rssi=-10.0)
+    feed(tracker, encode_all_call(ICAO), 2.0, nbits=56, rssi=-20.0)
+    a = tracker.aircraft[ICAO]
+    assert a.messages == 2 and tracker.messages == 2
+    assert a.rssi_dbfs == pytest.approx(10 * math.log10((0.1 + 0.01) / 2))
+    for k in range(10):
+        feed(tracker, encode_all_call(ICAO), 3.0 + k, nbits=56, rssi=-30.0)
+    assert a.rssi_dbfs == pytest.approx(-30.0)  # only the last 8 count
+
+
+def test_df18_with_a_non_icao_address_is_kept_apart() -> None:
+    tracker = Tracker()
+    me = identification_me("TISB1")
+    feed(tracker, encode_extended_squitter(ICAO, me, df=18, ca=1), 1.0)
+    assert NON_ICAO | ICAO in tracker.aircraft and ICAO not in tracker.aircraft
+
+
+# --- Positions ----------------------------------------------------------------
+
+
+def test_one_frame_gives_no_position() -> None:
+    tracker = Tracker()
+    assert feed(tracker, position(*NEAR, odd=False), 1.0) is None
+    assert tracker.aircraft[ICAO].position is None
+
+
+def test_a_pair_gives_the_first_fix_from_the_newer_frame() -> None:
+    tracker = Tracker()
+    fix = fix_pair(tracker, *NEAR, 1.0)
+    expected = cpr_global(cpr_encode(*NEAR, odd=False), cpr_encode(*NEAR, odd=True), odd_newer=True)
+    assert fix == Fix(*expected, 1.5)
+    assert tracker.aircraft[ICAO].position == fix
+
+
+def test_frames_further_apart_than_the_pair_window_give_nothing() -> None:
+    tracker = Tracker()
+    feed(tracker, position(*NEAR, odd=False), 1.0)
+    assert feed(tracker, position(*NEAR, odd=True), 1.0 + PAIR_WINDOW_S + 0.1) is None
+
+
+def test_after_the_first_fix_one_frame_is_enough() -> None:
+    tracker = Tracker()
+    fix_pair(tracker, *NEAR, 1.0)
+    later = (NEAR[0] + 0.02, NEAR[1] + 0.03)
+    t = 1.5 + PAIR_WINDOW_S + 1  # the odd frame is too old to pair with, so this is local
+    fix = feed(tracker, position(*later, odd=False), t)
+    assert fix is not None and distance_m(*later, fix.lat_deg, fix.lon_deg) <= 10
+
+
+def test_local_decoding_needs_a_recent_fix() -> None:
+    tracker = Tracker()
+    fix_pair(tracker, *NEAR, 1.0)
+    assert feed(tracker, position(*NEAR, odd=False), 1.5 + LOCAL_REF_MAX_AGE_S + 1) is None
+
+
+def test_an_impossible_jump_is_rejected_and_three_reset_the_track() -> None:
+    tracker = Tracker()
+    first = fix_pair(tracker, *NEAR, 1.0)  # fixed at t = 1.5
+    far = (NEAR[0] + 2.0, NEAR[1])  # 120 NM away
+    t = 1.5 + PAIR_WINDOW_S + 1  # the old frames can no longer pair
+    # One frame at a time: the first decodes locally, the rest pair with each
+    # other; each is 120 NM from the fix within seconds, one rejection apiece.
+    for k in range(MAX_REJECTIONS - 1):
+        assert feed(tracker, position(*far, odd=bool(k % 2)), t + 0.5 * k) is None
+        assert tracker.aircraft[ICAO].position == first
+    last = MAX_REJECTIONS - 1
+    assert feed(tracker, position(*far, odd=bool(last % 2)), t + 0.5 * last) is None
+    assert tracker.aircraft[ICAO].position is None  # reset: the next pair starts afresh
+    fix = fix_pair(tracker, *far, t + 5)
+    assert fix is not None and distance_m(*far, fix.lat_deg, fix.lon_deg) <= 10
+
+
+def test_positions_beyond_max_range_are_refused() -> None:
+    tracker = Tracker(receiver=HOME, max_range_nm=300)
+    far = (HOME[0] + 5.5, HOME[1])  # 330 NM north
+    assert fix_pair(tracker, *far, 1.0) is None
+    assert fix_pair(tracker, *NEAR, 1.0 + PAIR_WINDOW_S + 1) is not None  # no mixed pair
+
+
+def wrong_global_pair() -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """Two frames, from positions about a zone apart near HOME, whose global decode
+    is a valid but wrong position. Returns (even position, odd position, decoded)."""
+    for k in range(400):
+        even_pos = (52.3 + 0.01 * k, 4.8)
+        odd_pos = (even_pos[0] - 360 / 59 + 0.003 * k, 4.8)  # one odd zone south
+        fix = cpr_global(
+            cpr_encode(*even_pos, odd=False), cpr_encode(*odd_pos, odd=True), odd_newer=True
+        )
+        if fix is not None and distance_m(*odd_pos, *fix) > 1000:
+            return even_pos, odd_pos, fix
+    raise AssertionError("no wrong pair found")
+
+
+def test_range_check_refuses_a_wrong_global_first_fix() -> None:
+    even_pos, odd_pos, wrong = wrong_global_pair()
+    # Without a receiver, the wrong global decode is taken as the first fix ...
+    blind = Tracker()
+    feed(blind, position(*even_pos, odd=False), 1.0)
+    assert feed(blind, position(*odd_pos, odd=True), 1.5) == Fix(*wrong, 1.5)
+    # ... but it lies whole zones away, out of range of a receiver near the aircraft.
+    checked = Tracker(receiver=odd_pos, max_range_nm=300)
+    feed(checked, position(*even_pos, odd=False), 1.0)
+    assert feed(checked, position(*odd_pos, odd=True), 1.5) is None
+
+
+def test_receiver_local_decode_always_agrees_with_a_nearby_global_fix() -> None:
+    # Why the planned receiver cross-check was dropped: global and local decodes
+    # of a frame share its CPR fractions and pick zones, and a local decode picks
+    # the zone nearest its reference. So a global fix within half a zone (180 NM)
+    # of the receiver, right or wrong, always matches the receiver-local decode.
+    even_pos, odd_pos, wrong = wrong_global_pair()
+    receivers = [(wrong[0] + dlat, wrong[1] + dlon) for dlat in (-2, 0, 2) for dlon in (-2, 0, 2)]
+    lat_cpr, lon_cpr = cpr_encode(*odd_pos, odd=True)
+    for ref in receivers:
+        assert distance_m(*ref, *wrong) < 180 * 1852
+        local = cpr_local(lat_cpr, lon_cpr, odd=True, ref_lat=ref[0], ref_lon=ref[1])
+        assert distance_m(*local, *wrong) < 1.0
+
+
+# --- Expiry -----------------------------------------------------------------------
+
+
+def test_aircraft_expire_after_60_s_of_silence() -> None:
+    tracker = Tracker(expiry_s=60.0)
+    feed(tracker, encode_all_call(ICAO), 1.0, nbits=56)
+    tracker.expire(61.0)
+    assert ICAO in tracker.aircraft
+    tracker.expire(61.001)
+    assert ICAO not in tracker.aircraft

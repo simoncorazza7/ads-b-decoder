@@ -1,1 +1,216 @@
-"""Aircraft table, CPR pairing, sanity checks and expiry. Built in M5."""
+"""The aircraft table: what each aircraft last said, where it is, and when it was heard.
+
+Each accepted message updates the aircraft its address names. Positions follow
+CLAUDE.md's policy, with the details agreed for M5:
+
+- A frame pairs with the other parity's latest frame if that is at most
+  PAIR_WINDOW_S (10 s) older; the pair is decoded globally, and the newer frame
+  decides the reported position (see decode/position.py).
+- With no fresh pair, a frame is decoded locally against the aircraft's last fix,
+  if that fix is at most LOCAL_REF_MAX_AGE_S (30 s) old.
+- The first fix must come from a global decode.
+- Every fix must be within max_range_nm of a known receiver. A global decode of
+  two frames from different places is wrong by whole CPR zones, at least about
+  360 NM, so this often catches it; when it doesn't, the motion check below
+  rejects the fixes that follow and the track resets.
+
+  (A cross-check against a local decode relative to the receiver was planned
+  but can never fail: both decodes share the frame's CPR fractions and differ
+  only in the zone, and a local decode picks the zone nearest its reference. So
+  for any global fix within half a zone of the receiver, the two agree exactly,
+  right or wrong. test_tracker.py demonstrates this.)
+- Every later fix must be reachable from the previous one: no further than
+  MAX_SPEED_KT * elapsed + MOTION_MARGIN_M. These are pyModeS's numbers (1,500 kt
+  and 2 km), so M5's comparison with it matches like with like. The margin
+  covers CPR rounding and the time between frames.
+- After MAX_REJECTIONS (3) rejected fixes in a row, the position is dropped and
+  the next one must again be a global first fix, so a single bad fix can't lock
+  an aircraft out.
+
+An aircraft is forgotten after expiry_s (60 s) without any message. Times are
+message times: sample index / 2 MS/s for files, so a replay is deterministic.
+"""
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+from adsb.bits import bits
+from adsb.decode import EsPayload
+from adsb.decode.ident import INVALID_CHAR, Identification
+from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
+from adsb.decode.velocity import AirVelocity, GroundVelocity
+from adsb.demod import Demodulated
+
+PAIR_WINDOW_S = 10.0
+LOCAL_REF_MAX_AGE_S = 30.0
+MAX_SPEED_KT = 1500.0
+MOTION_MARGIN_M = 2000.0
+MAX_REJECTIONS = 3
+RSSI_MESSAGES = 8
+NON_ICAO = 1 << 24  # set in an aircraft key when DF18 says the address isn't an ICAO one
+
+EARTH_RADIUS_M = 6_371_008.8
+METERS_PER_NM = 1852.0
+METERS_PER_S_PER_KT = METERS_PER_NM / 3600
+
+# With TC 1-4 the emitter category set is D, C, B or A, so TC 4 with category 3 is "A3".
+CATEGORY_SET = {1: "D", 2: "C", 3: "B", 4: "A"}
+
+
+def great_circle_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Haversine distance in meters on a sphere of mean Earth radius."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    h = (
+        math.sin((p2 - p1) / 2) ** 2
+        + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(h))
+
+
+@dataclass(frozen=True)
+class Fix:
+    lat_deg: float
+    lon_deg: float
+    t_s: float
+
+
+@dataclass(frozen=True)
+class CprFrame:
+    lat_cpr: int
+    lon_cpr: int
+    t_s: float
+
+
+@dataclass
+class Aircraft:
+    key: int  # the ICAO address, with NON_ICAO set for DF18 non-ICAO addresses
+    last_seen_s: float
+    messages: int = 0
+    rssi_history: deque[float] = field(default_factory=lambda: deque(maxlen=RSSI_MESSAGES))
+    callsign: str | None = None
+    category: str | None = None
+    alt_baro_ft: int | None = None
+    gs_kt: float | None = None
+    track_deg: float | None = None
+    baro_rate_fpm: int | None = None
+    even: CprFrame | None = None
+    odd: CprFrame | None = None
+    position: Fix | None = None
+    rejections: int = 0
+
+    @property
+    def rssi_dbfs(self) -> float | None:
+        """The last few messages' signal levels averaged as power, as readsb does."""
+        if not self.rssi_history:
+            return None
+        power = sum(10 ** (r / 10) for r in self.rssi_history) / len(self.rssi_history)
+        return 10 * math.log10(power)
+
+
+class Tracker:
+    def __init__(
+        self,
+        *,
+        receiver: tuple[float, float] | None = None,
+        max_range_nm: float = 300.0,
+        expiry_s: float = 60.0,
+    ) -> None:
+        self.receiver = receiver
+        self.max_range_nm = max_range_nm
+        self.expiry_s = expiry_s
+        self.aircraft: dict[int, Aircraft] = {}
+        self.messages = 0  # every message accepted, for aircraft.json's top level
+
+    def update(self, d: Demodulated, payload: EsPayload | None) -> Fix | None:
+        """Take one accepted message (and its decoded ME, if any). Returns the fix it
+        produced, if it was a position message that passed the policy."""
+        m = d.message
+        key = m.icao
+        if m.df == 18 and bits(m.raw, m.nbits, 6, 8) == 1:
+            key |= NON_ICAO  # CF 1: ADS-B from a device with a non-ICAO address
+        aircraft = self.aircraft.get(key)
+        if aircraft is None:
+            aircraft = self.aircraft[key] = Aircraft(key=key, last_seen_s=d.t_s)
+        aircraft.messages += 1
+        aircraft.last_seen_s = d.t_s
+        aircraft.rssi_history.append(d.rssi_dbfs)
+        self.messages += 1
+
+        if isinstance(payload, Identification):
+            if INVALID_CHAR not in payload.callsign:
+                aircraft.callsign = payload.callsign
+            aircraft.category = f"{CATEGORY_SET[payload.tc]}{payload.category}"
+        elif isinstance(payload, GroundVelocity):
+            if payload.gs_kt is not None:
+                aircraft.gs_kt, aircraft.track_deg = payload.gs_kt, payload.track_deg
+            self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
+        elif isinstance(payload, AirVelocity):
+            self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
+        elif isinstance(payload, AirbornePosition):
+            if payload.alt_baro_ft is not None:
+                aircraft.alt_baro_ft = payload.alt_baro_ft
+            return self._position(aircraft, payload, d.t_s)
+        return None
+
+    def expire(self, now_s: float) -> None:
+        """Forget aircraft silent for more than expiry_s."""
+        self.aircraft = {
+            k: a for k, a in self.aircraft.items() if now_s - a.last_seen_s <= self.expiry_s
+        }
+
+    @staticmethod
+    def _baro_rate(aircraft: Aircraft, vrate_fpm: int | None, source: str) -> None:
+        if source == "BARO" and vrate_fpm is not None:
+            aircraft.baro_rate_fpm = vrate_fpm
+
+    def _position(self, aircraft: Aircraft, pos: AirbornePosition, t_s: float) -> Fix | None:
+        frame = CprFrame(pos.lat_cpr, pos.lon_cpr, t_s)
+        other = aircraft.even if pos.cpr_odd else aircraft.odd
+        if pos.cpr_odd:
+            aircraft.odd = frame
+        else:
+            aircraft.even = frame
+
+        candidate, from_pair = None, False
+        if other is not None and t_s - other.t_s <= PAIR_WINDOW_S:
+            even, odd = (other, frame) if pos.cpr_odd else (frame, other)
+            candidate = cpr_global(
+                (even.lat_cpr, even.lon_cpr), (odd.lat_cpr, odd.lon_cpr), odd_newer=pos.cpr_odd
+            )
+            from_pair = candidate is not None
+        last = aircraft.position
+        if candidate is None and last is not None and t_s - last.t_s <= LOCAL_REF_MAX_AGE_S:
+            candidate = cpr_local(
+                pos.lat_cpr,
+                pos.lon_cpr,
+                odd=pos.cpr_odd,
+                ref_lat=last.lat_deg,
+                ref_lon=last.lon_deg,
+            )
+        if candidate is None:
+            return None
+
+        fix = Fix(candidate[0], candidate[1], t_s)
+        if last is None:
+            if not (from_pair and self._in_range(fix)):
+                return None
+        elif not (self._in_range(fix) and self._reachable(last, fix)):
+            aircraft.rejections += 1
+            if aircraft.rejections >= MAX_REJECTIONS:
+                aircraft.position, aircraft.rejections = None, 0
+            return None
+
+        aircraft.position, aircraft.rejections = fix, 0
+        return fix
+
+    def _in_range(self, fix: Fix) -> bool:
+        if self.receiver is None:
+            return True
+        range_m = great_circle_m(*self.receiver, fix.lat_deg, fix.lon_deg)
+        return range_m <= self.max_range_nm * METERS_PER_NM
+
+    @staticmethod
+    def _reachable(last: Fix, fix: Fix) -> bool:
+        limit_m = MAX_SPEED_KT * METERS_PER_S_PER_KT * abs(fix.t_s - last.t_s) + MOTION_MARGIN_M
+        return great_circle_m(last.lat_deg, last.lon_deg, fix.lat_deg, fix.lon_deg) <= limit_m
