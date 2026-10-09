@@ -1,0 +1,55 @@
+"""Encode airborne positions (TC 9-18) and CPR. See decode/position.py for the idea."""
+
+import math
+
+from adsb.bits import put_me_bits
+from adsb.decode.position import BARO_TCS, CPR_SCALE, NL
+from adsb.encode.altitude import encode_ac12
+
+
+def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
+    """Return (LAT-CPR, LON-CPR) for a position, as an even or odd frame.
+
+    i = 0 even, 1 odd:
+
+        dlat = 360 / (60 - i)
+        yz   = floor(2**17 * (lat mod dlat) / dlat + 0.5)
+        rlat = dlat * (yz / 2**17 + floor(lat / dlat))
+        dlon = 360 / max(NL(rlat) - i, 1)
+        xz   = floor(2**17 * (lon mod dlon) / dlon + 0.5)
+
+    rlat is the latitude the receiver will decode, so NL is taken there rather
+    than at `lat`. Both fields are reduced mod 2**17: rounding up to a full zone
+    wraps to 0.
+    """
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        raise ValueError(f"position must be finite, not ({lat}, {lon})")
+    if not -90 <= lat <= 90:
+        raise ValueError(f"latitude {lat} is outside -90 to 90")
+    i = int(odd)
+    dlat = 360 / (60 - i)
+    yz = math.floor(CPR_SCALE * (lat % dlat) / dlat + 0.5)
+    rlat = dlat * (yz / CPR_SCALE + math.floor(lat / dlat))
+    dlon = 360 / max(NL(rlat) - i, 1)
+    xz = math.floor(CPR_SCALE * (lon % dlon) / dlon + 0.5)
+    return yz % CPR_SCALE, xz % CPR_SCALE
+
+
+def airborne_position_me(
+    lat: float, lon: float, alt_ft: float | None, *, odd: bool, tc: int = 11
+) -> int:
+    """Return the ME field of an airborne position message with barometric altitude.
+
+    T, surveillance status and NIC-B are left 0. TC 20-22 (GNSS height) is not
+    encoded, because we don't decode that height either.
+    """
+    if tc not in BARO_TCS:
+        raise ValueError(f"TC {tc} is not a barometric airborne position type (9-18)")
+    lat_cpr, lon_cpr = cpr_encode(lat, lon, odd=odd)
+    return (
+        put_me_bits(tc, 1, 5)
+        | put_me_bits(encode_ac12(alt_ft), 9, 20)
+        | put_me_bits(int(odd), 22, 22)
+        | put_me_bits(lat_cpr, 23, 39)
+        | put_me_bits(lon_cpr, 40, 56)
+    )
