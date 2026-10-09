@@ -19,6 +19,7 @@ from adsb.tracker import (
     PAIR_WINDOW_S,
     Fix,
     Tracker,
+    replay,
 )
 from tests.geo import distance_m
 
@@ -243,3 +244,36 @@ def test_aircraft_expire_after_60_s_of_silence() -> None:
     assert ICAO in tracker.aircraft
     tracker.expire(61.001)
     assert ICAO not in tracker.aircraft
+
+
+# --- Replay: snapshots on message time -------------------------------------------
+
+
+def test_replay_snapshots_each_interval_of_message_time_and_at_the_end() -> None:
+    tracker = Tracker(expiry_s=60.0)
+    times = [0.2, 0.9, 1.1, 3.5, 3.6]
+    messages = [received(encode_all_call(ICAO), t, nbits=56) for t in times]
+    seen: list[tuple[float, int]] = []
+    replay(
+        messages,
+        tracker,
+        interval_s=1.0,
+        end_s=4.2,
+        on_snapshot=lambda now: seen.append((now, tracker.messages)),
+    )
+    # A snapshot at each whole second passed (holding only earlier messages), then at the end.
+    assert seen == [(1.0, 2), (2.0, 3), (3.0, 3), (4.0, 5), (4.2, 5)]
+
+
+def test_replay_expires_silent_aircraft_before_each_snapshot() -> None:
+    tracker = Tracker(expiry_s=1.5)
+    messages = [received(encode_all_call(ICAO), 0.1, nbits=56)]
+    counts: list[int] = []
+    replay(
+        messages,
+        tracker,
+        interval_s=1.0,
+        end_s=3.0,
+        on_snapshot=lambda now: counts.append(len(tracker.aircraft)),
+    )
+    assert counts == [1, 0, 0]  # at 1.0 s heard 0.9 s ago; gone by 2.0 s

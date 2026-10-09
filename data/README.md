@@ -34,7 +34,7 @@ output in `tests/golden/modes1_dump1090.txt`.
 | Size | 713,736 bytes |
 | SHA-256 | `3a33e16025da8669149c780075950b4e908ca036ea21f9583c113f60d5fb3094` |
 | Format | interleaved unsigned 8-bit I/Q, centred near 127.5, 2.0 MS/s |
-| Length | 356,868 IQ samples = 0.178 s |
+| Length | 356,868 IQ samples = 0.178 s of file, but about 2 minutes of flight (see below) |
 | Licence | BSD-3-Clause, the licence of the dump1090 repository (notice below) |
 
 To fetch and verify it from the repo root (these commands work in cmd, PowerShell and bash):
@@ -45,6 +45,17 @@ python -c "import hashlib; print(hashlib.sha256(open('data/modes1.bin', 'rb').re
 ```
 
 The printed hash must match the SHA-256 above.
+
+### Its timestamps are not real time
+
+All 335 messages come from one aircraft, 4D2023 (AMC421), near Malta. Its
+position messages step down 25 ft each, about 2.5 ms apart in the file, while
+its velocity messages report a descent of about 1,900 ft/min. From the first
+position (24,275 ft) to the last (20,025 ft) is therefore about 2¼ minutes of
+flight in 0.178 s of file: the quiet gaps between messages have been cut out.
+Sample-index times are fine for pairing frames and for comparing with other
+decoders fed the same times, but `seen` values and message rates from this
+file mean nothing physically.
 
 ### Licence notice
 

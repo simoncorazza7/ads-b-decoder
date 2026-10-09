@@ -33,10 +33,11 @@ message times: sample index / 2 MS/s for files, so a replay is deterministic.
 
 import math
 from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from adsb.bits import bits
-from adsb.decode import EsPayload
+from adsb.decode import EsPayload, decode_extended_squitter
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.velocity import AirVelocity, GroundVelocity
@@ -214,3 +215,39 @@ class Tracker:
     def _reachable(last: Fix, fix: Fix) -> bool:
         limit_m = MAX_SPEED_KT * METERS_PER_S_PER_KT * abs(fix.t_s - last.t_s) + MOTION_MARGIN_M
         return great_circle_m(last.lat_deg, last.lon_deg, fix.lat_deg, fix.lon_deg) <= limit_m
+
+
+def replay(
+    messages: Iterable[Demodulated],
+    tracker: Tracker,
+    *,
+    interval_s: float,
+    end_s: float,
+    on_snapshot: Callable[[float], None],
+) -> None:
+    """Feed messages to the tracker in time order, taking a snapshot each time
+    message time passes a whole interval, and once more at end_s.
+
+    Silent aircraft expire just before each snapshot. Snapshots follow message
+    time, not the wall clock, so a replay gives the same files however fast it
+    runs.
+    """
+    k = 1
+    last: float | None = None
+
+    def snapshot(now: float) -> None:
+        nonlocal last
+        tracker.expire(now)
+        on_snapshot(now)
+        last = now
+
+    for d in messages:
+        while d.t_s >= k * interval_s:
+            snapshot(k * interval_s)
+            k += 1
+        tracker.update(d, decode_extended_squitter(d.message))
+    while k * interval_s <= end_s:
+        snapshot(k * interval_s)
+        k += 1
+    if last != end_s:
+        snapshot(end_s)

@@ -1,5 +1,6 @@
 """The CLI entry point: `python -m adsb` and its subcommands."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -7,12 +8,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from adsb.encode import encode_extended_squitter
+from adsb.encode.ident import identification_me
+from adsb.encode.position import airborne_position_me
+from adsb.encode.velocity import ground_velocity_me
 from adsb.io import read_iq_file
 from adsb.scenario import read_truth
 from tests.vectors import ALL_VECTORS, DF11_ACQ, DF11_IID, IDENT_KLM1023, POS_EVEN
 
 SUBCOMMANDS = ["decode", "run", "synth", "serve"]
-STUBS = {"run": "M5", "serve": "M7"}
+STUBS = {"serve": "M7"}
 RECEIVER = "52.0,4.5"  # a public test location
 
 
@@ -218,3 +223,68 @@ def test_decode_reports_a_missing_file(tmp_path: Path) -> None:
     result = run_cli("decode", "--ifile", str(tmp_path / "nope.bin"))
     assert result.returncode == 1
     assert "nope.bin" in result.stderr
+
+
+# --- run ----------------------------------------------------------------------
+
+
+def one_aircraft_file(tmp_path: Path) -> Path:
+    """Identification, velocity and a position pair from 4840D6, at 25 dB."""
+    icao = 0x4840D6
+    messages = [
+        encode_extended_squitter(icao, identification_me("KLM1023", tc=4, category=3)),
+        encode_extended_squitter(
+            icao, ground_velocity_me(-8, -159, vrate_fpm=-832, vrate_source="BARO")
+        ),
+        encode_extended_squitter(icao, airborne_position_me(52.3, 4.8, 38000, odd=False)),
+        encode_extended_squitter(icao, airborne_position_me(52.3, 4.8, 38000, odd=True)),
+    ]
+    listing = tmp_path / "one.txt"
+    listing.write_text("".join(f"{m:028X}\n" for m in messages), encoding="utf-8")
+    out = tmp_path / "one.bin"
+    args = ["synth", "--messages", str(listing), "--snr", "25", "--seed", "2", "--out", str(out)]
+    assert run_cli(*args).returncode == 0
+    return out
+
+
+def test_run_help_lists_its_options() -> None:
+    out = run_cli("run", "--help").stdout
+    for flag in ("--ifile", "--json", "--interactive", "--receiver"):
+        assert flag in out
+
+
+def test_run_needs_an_input_file() -> None:
+    assert run_cli("run").returncode == 2
+
+
+def test_run_writes_aircraft_json(tmp_path: Path) -> None:
+    out_dir = tmp_path / "public" / "data"
+    result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir))
+    assert result.returncode == 0, result.stderr
+    data = json.loads((out_dir / "aircraft.json").read_text(encoding="utf-8"))
+    assert data["messages"] == 4
+    (a,) = data["aircraft"]
+    assert (a["hex"], a["flight"], a["alt_baro"], a["category"]) == (
+        "4840d6",
+        "KLM1023 ",
+        38000,
+        "A3",
+    )
+    assert abs(a["lat"] - 52.3) < 1e-3 and abs(a["lon"] - 4.8) < 1e-3
+    assert "1 aircraft" in result.stderr
+
+
+def test_run_interactive_prints_the_table(tmp_path: Path) -> None:
+    result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), "--interactive")
+    assert result.returncode == 0, result.stderr
+    assert "HEX" in result.stdout and "4840D6" in result.stdout and "KLM1023" in result.stdout
+
+
+def test_run_accepts_a_receiver(tmp_path: Path) -> None:
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--receiver", RECEIVER]
+    assert run_cli(*args).returncode == 0
+
+
+def test_run_reports_a_missing_file(tmp_path: Path) -> None:
+    result = run_cli("run", "--ifile", str(tmp_path / "nope.bin"))
+    assert result.returncode == 1 and "nope.bin" in result.stderr

@@ -17,9 +17,10 @@ from adsb.decode import decode_extended_squitter
 from adsb.demod import demodulate_chunks
 from adsb.io import SAMPLE_RATE_HZ, read_chunks, write_iq_file
 from adsb.message import KnownAddresses, from_hex
-from adsb.output import avr_line, describe
+from adsb.output import aircraft_json, avr_line, describe, render_table, write_json_atomic
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
+from adsb.tracker import Tracker, replay
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -62,6 +63,78 @@ def _add_decode(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
     p.add_argument("--raw", action="store_true", help="print only the AVR lines")
     p.set_defaults(handler=_decode)
+
+
+# --- run ----------------------------------------------------------------------
+
+CLEAR_SCREEN = "\x1b[2J\x1b[H"
+
+
+def _enable_ansi() -> None:
+    """Let the Windows console understand ANSI codes (other terminals already do)."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # standard output
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # virtual terminal processing
+
+
+def _run(args: argparse.Namespace) -> int:
+    if not args.ifile.is_file():
+        print(f"adsb run: no such file: {args.ifile}", file=sys.stderr)
+        return 1
+    try:
+        config = load_config()
+    except FileNotFoundError:
+        config = None  # not run from the repository: built-in defaults
+    receiver = args.receiver or (config.receiver if config else None)
+    tracker = Tracker(
+        receiver=receiver,
+        max_range_nm=config.max_range_nm if config else 300.0,
+        expiry_s=config.aircraft_expiry_s if config else 60.0,
+    )
+    interval_s = config.json_interval_s if config else 1.0
+    if args.json:
+        args.json.mkdir(parents=True, exist_ok=True)
+    if args.interactive:
+        _enable_ansi()
+
+    def on_snapshot(now_s: float) -> None:
+        if args.json:
+            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s))
+        if args.interactive:
+            print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
+
+    end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ
+    messages = demodulate_chunks(read_chunks(args.ifile), KnownAddresses())
+    replay(messages, tracker, interval_s=interval_s, end_s=end_s, on_snapshot=on_snapshot)
+    with_position = sum(a.position is not None for a in tracker.aircraft.values())
+    print(
+        f"adsb run: {tracker.messages} messages, {len(tracker.aircraft)} aircraft"
+        f" ({with_position} with a position) at the end of {end_s:.1f} s",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _add_run(sub: argparse._SubParsersAction) -> None:
+    text = "Track aircraft from an IQ file and write aircraft.json."
+    p = sub.add_parser("run", help=text, description=text)
+    p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
+    p.add_argument(
+        "--json", type=Path, metavar="DIR", help="write DIR/aircraft.json every second of file time"
+    )
+    p.add_argument("--interactive", action="store_true", help="show a table of aircraft")
+    p.add_argument(
+        "--receiver",
+        type=_lat_lon,
+        metavar="LAT,LON",
+        help="receiver location for the range check (default: config.local.toml)",
+    )
+    p.set_defaults(handler=_run)
 
 
 # --- synth --------------------------------------------------------------------
@@ -210,11 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
     _add_decode(sub)
-
-    text = "Track aircraft and write aircraft.json."
-    p = sub.add_parser("run", help=text, description=text)
-    p.set_defaults(handler=_not_implemented("run", "M5"))
-
+    _add_run(sub)
     _add_synth(sub)
 
     text = "Serve the web map in public/."
