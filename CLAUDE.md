@@ -53,6 +53,7 @@ python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/sc
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # static server for public/
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
+python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 ```
 
 ## Layout
@@ -209,6 +210,9 @@ Position policy:
 
 - An aircraft's first fix must come from a global decode. After that, local decoding against its last known position is fine.
 - Every new fix must pass a speed sanity check against the previous one. Document the threshold.
+  - Chosen in M5 (adsb/tracker.py): at most 1,500 kt x elapsed + 2 km from the previous fix (pyModeS's
+    numbers); pairs within 10 s decode globally, otherwise local against a fix at most 30 s old; three
+    rejections in a row reset the track; fixes beyond `max_range_nm` of a known receiver are refused.
 
 **Velocity (TC 19).** The subtype is in ME 6–8.
 
@@ -348,9 +352,9 @@ Build:
 - a terminal table view (`--interactive`)
 
 Done when:
-- [ ] Every aircraft in a synthetic scenario is tracked within 10 m of ground truth.
-- [ ] Positions on `modes1.bin` match pyModeS batch mode fed the same messages and timestamps, with any difference explained.
-- [ ] A snapshot test covers `aircraft.json`.
+- [x] Every aircraft in a synthetic scenario is tracked within 10 m of ground truth. (`docs/m5_evidence.md`: largest error 3.6 m end to end.)
+- [x] Positions on `modes1.bin` match pyModeS batch mode fed the same messages and timestamps, with any difference explained. (`docs/m5_evidence.md`.)
+- [x] A snapshot test covers `aircraft.json`.
 
 ### M6 Real-time performance
 
@@ -402,7 +406,7 @@ Done when:
 - [x] M2 Field decoders and encoders
 - [ ] M3 Synthetic signal generator
 - [ ] M4 Demodulator
-- [ ] M5 Tracker and outputs
+- [x] M5 Tracker and outputs
 - [ ] M6 Real-time performance
 - [ ] M7 Web map
 - [ ] M8 Live input
