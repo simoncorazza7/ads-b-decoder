@@ -50,6 +50,7 @@ ruff format .
 python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
 python -m adsb run --ifile data/modes1.bin --json public/data
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
+python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # static server for public/
 ```
 
@@ -58,7 +59,8 @@ python -m adsb serve                                # static server for public/
 ```
 adsb/
   __main__.py     CLI: decode | run | synth | serve
-  io.py           IQ sources (file, stdin, later RTL-SDR); chunking with overlap
+  config.py       loads config.toml, overlaid by config.local.toml (receiver location)
+  io.py           IQ byte format and sources (file, stdin, later RTL-SDR); chunking with overlap
   demod.py        magnitude, noise floor, preamble detection, bit slicing, RSSI
   crc.py          CRC-24, syndrome table, single-bit correction
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
@@ -67,11 +69,12 @@ adsb/
   encode/         encoders for the same message types
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json writer
-  synth.py        synthetic IQ generator and traffic scenarios
+  synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
+  scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth
 public/index.html
 tests/            vectors.py, golden/, test_*.py
 docs/             plots and investigation notes
-data/             recordings (large files gitignored); data/README.md records sources
+data/             recordings and synthetic files with *.truth.jsonl (all gitignored); data/README.md
 config.toml       defaults; config.local.toml (gitignored) holds the receiver location
 ```
 
@@ -305,8 +308,8 @@ Build:
 - a scenario mode: N aircraft on simple paths around the receiver, at realistic rates (position and velocity about 2 Hz each, identification about 0.2 Hz)
 
 Done when:
-- [ ] Generated files load in our reader.
-- [ ] If dump1090 is built, it decodes a clean high-SNR file.
+- [x] Generated files load in our reader.
+- [ ] If dump1090 is built, it decodes a clean high-SNR file. (Waiting on WSL, 2026-10-09.)
 
 ### M4 Demodulator
 
@@ -317,10 +320,10 @@ Build:
 - RSSI in dBFS
 - AVR output (`*<hex>;`)
 
-Golden list: run dump1090 once, under WSL or on any Linux box, to produce the expected output. Its default single-bit fixing matches our policy.
+Golden list: run dump1090-fa once, under WSL or on any Linux box, to produce the expected output. Its DF11 and known-address rules are the ones our CRC policy copies. Pass `--fix --no-fix-df` to match the rest of our policy: by default dump1090-fa does no CRC fixing at all, and with `--fix` alone it also corrects DF bits, which we never do.
 
 ```
-./dump1090 --ifile data/modes1.bin --raw > tests/golden/modes1_dump1090.txt
+./dump1090 --ifile data/modes1.bin --raw --fix --no-fix-df > tests/golden/modes1_dump1090.txt
 ```
 
 Done when:

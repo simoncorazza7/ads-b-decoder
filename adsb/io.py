@@ -9,6 +9,7 @@ At 2 MS/s there is one sample every 0.5 us. Both directions of the conversion
 live here, so the synthetic generator writes exactly what the demodulator reads.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -52,3 +53,13 @@ def to_uint8_iq(samples: np.ndarray) -> np.ndarray:
 def read_iq_file(path: Path | str) -> np.ndarray:
     """Read a whole RTL-SDR raw file into complex64 samples."""
     return from_uint8_iq(np.fromfile(Path(path), dtype=np.uint8))
+
+
+def write_iq_file(path: Path | str, chunks: Iterable[np.ndarray]) -> int:
+    """Write complex sample chunks as an RTL-SDR raw file; return the samples written."""
+    written = 0
+    with Path(path).open("wb") as f:
+        for chunk in chunks:
+            to_uint8_iq(chunk).tofile(f)
+            written += chunk.size
+    return written

@@ -191,3 +191,8 @@ def test_truth_record_is_a_frozen_dataclass() -> None:
     assert isinstance(record, TruthRecord)
     with pytest.raises(AttributeError):
         record.kind = "x"  # type: ignore[misc]
+
+
+def test_truth_files_are_gitignored() -> None:
+    root = Path(__file__).resolve().parents[1]
+    assert "data/*.jsonl" in (root / ".gitignore").read_text(encoding="utf-8").splitlines()

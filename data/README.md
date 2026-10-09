@@ -3,6 +3,23 @@
 Recordings and synthetic IQ files. `*.bin` files are gitignored, so this file
 records where each one comes from and how to check you have the right copy.
 
+## Synthetic files
+
+Made with `python -m adsb synth`; see `adsb/synth.py` for the signal model and
+the SNR definition. Each `NAME.bin` gets a `NAME.truth.jsonl` beside it: one
+JSON line per message, with its start time, nearest sample, hex and the true
+aircraft state. Truth files are gitignored too, because their positions reveal
+the receiver location.
+
+The same command and `--seed` always reproduce the same bytes, so a synthetic
+file can be regenerated instead of stored. For example (about 100 s, 1.2 GB):
+
+```
+python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --seed 0 --out data/scenario.bin
+```
+
+Scenarios centre on the receiver in `config.local.toml`, or on `--receiver LAT,LON`.
+
 ## modes1.bin
 
 A short real-world recording shipped with antirez's original dump1090 as its

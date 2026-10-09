@@ -1,19 +1,28 @@
-"""The CLI entry point: `python -m adsb` and its subcommand stubs."""
+"""The CLI entry point: `python -m adsb` and its subcommands."""
 
 import subprocess
 import sys
+from pathlib import Path
 
+import numpy as np
 import pytest
 
-SUBCOMMANDS = {"decode": "M4", "run": "M5", "synth": "M3", "serve": "M7"}
+from adsb.io import read_iq_file
+from adsb.scenario import read_truth
+from tests.vectors import DF11_ACQ, IDENT_KLM1023, POS_EVEN
+
+SUBCOMMANDS = ["decode", "run", "synth", "serve"]
+STUBS = {"decode": "M4", "run": "M5", "serve": "M7"}
+RECEIVER = "52.0,4.5"  # a public test location
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+def run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "adsb", *args],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
+        cwd=cwd,
     )
 
 
@@ -36,9 +45,130 @@ def test_subcommand_help_exits_zero(name: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("name", "milestone"), SUBCOMMANDS.items())
+@pytest.mark.parametrize(("name", "milestone"), STUBS.items())
 def test_stub_says_which_milestone_builds_it(name: str, milestone: str) -> None:
     result = run_cli(name)
     assert result.returncode == 1
     assert "not implemented" in result.stderr
     assert milestone in result.stderr
+
+
+# --- synth ------------------------------------------------------------------
+
+
+def test_synth_help_lists_its_options() -> None:
+    out = run_cli("synth", "--help").stdout
+    for flag in [
+        "--scenario",
+        "--messages",
+        "--aircraft",
+        "--minutes",
+        "--snr",
+        "--noise-rms",
+        "--max-freq-offset-khz",
+        "--gap-us",
+        "--overlap",
+        "--seed",
+        "--receiver",
+        "--out",
+    ]:
+        assert flag in out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [[], ["--scenario"], ["--out", "x.bin"], ["--scenario", "--messages", "m", "--out", "x"]],
+)
+def test_synth_needs_one_mode_and_an_output(args: list[str]) -> None:
+    assert run_cli("synth", *args).returncode == 2
+
+
+def scenario_args(out: Path, seed: int = 3) -> list[str]:
+    return [
+        "synth",
+        "--scenario",
+        "--aircraft",
+        "2",
+        "--minutes",
+        "0.02",
+        "--snr",
+        "20",
+        "--seed",
+        str(seed),
+        "--receiver",
+        RECEIVER,
+        "--out",
+        str(out),
+    ]
+
+
+def test_scenario_file_loads_in_our_reader(tmp_path: Path) -> None:
+    # M3 criterion 1.
+    out = tmp_path / "scenario.bin"
+    result = run_cli(*scenario_args(out))
+    assert result.returncode == 0, result.stderr
+    samples = read_iq_file(out)
+    assert len(samples) == round(0.02 * 60 * 2_000_000)
+    truth = read_truth(tmp_path / "scenario.truth.jsonl")
+    assert len(truth) > 10
+    # The bursts are where the truth says: preamble samples stand out of the noise.
+    noise_rms = 5.0
+    preamble = np.array([np.abs(samples[t.sample : t.sample + 10]).max() for t in truth])
+    assert np.median(preamble) > 4 * noise_rms
+    assert "2 aircraft" in result.stdout
+
+
+def test_same_seed_same_file(tmp_path: Path) -> None:
+    a, b, c = tmp_path / "a.bin", tmp_path / "b.bin", tmp_path / "c.bin"
+    for out, seed in ((a, 3), (b, 3), (c, 4)):
+        assert run_cli(*scenario_args(out, seed)).returncode == 0
+    assert a.read_bytes() == b.read_bytes()
+    assert a.read_bytes() != c.read_bytes()
+
+
+def test_messages_mode_reads_hex_and_avr_lines(tmp_path: Path) -> None:
+    messages = tmp_path / "msgs.txt"
+    lines = [
+        "# test messages",
+        IDENT_KLM1023.msg_hex,
+        "",
+        f"*{POS_EVEN.msg_hex};",  # AVR form
+        DF11_ACQ.msg_hex.lower(),
+    ]
+    messages.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = tmp_path / "msgs.bin"
+    result = run_cli("synth", "--messages", str(messages), "--snr", "25", "--out", str(out))
+    assert result.returncode == 0, result.stderr
+    truth = read_truth(tmp_path / "msgs.truth.jsonl")
+    assert [t.hex for t in truth] == [IDENT_KLM1023.msg_hex, POS_EVEN.msg_hex, DF11_ACQ.msg_hex]
+    assert len(read_iq_file(out)) > truth[-1].sample
+
+
+def test_messages_mode_rejects_a_bad_line(tmp_path: Path) -> None:
+    messages = tmp_path / "msgs.txt"
+    messages.write_text("8D4840D6\n", encoding="utf-8")
+    result = run_cli("synth", "--messages", str(messages), "--out", str(tmp_path / "x.bin"))
+    assert result.returncode != 0
+    assert "line 1" in result.stderr
+
+
+def test_scenario_without_a_receiver_explains_what_to_do(tmp_path: Path) -> None:
+    args = ["synth", "--scenario", "--minutes", "0.01", "--out", str(tmp_path / "x.bin")]
+    result = run_cli(*args, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "config.local.toml" in result.stderr and "--receiver" in result.stderr
+
+
+@pytest.mark.parametrize("receiver", ["95,0", "52.0", "north,south"])
+def test_bad_receiver_is_refused(tmp_path: Path, receiver: str) -> None:
+    args = [
+        "synth",
+        "--scenario",
+        "--minutes",
+        "0.01",
+        "--receiver",
+        receiver,
+        "--out",
+        str(tmp_path / "x.bin"),
+    ]
+    assert run_cli(*args).returncode != 0

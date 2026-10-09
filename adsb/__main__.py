@@ -7,6 +7,15 @@ never advertises options that do nothing yet.
 import argparse
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import numpy as np
+
+from adsb.config import load_config
+from adsb.io import SAMPLE_RATE_HZ, write_iq_file
+from adsb.message import from_hex
+from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
+from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -19,6 +28,144 @@ def _not_implemented(name: str, milestone: str) -> Handler:
     return handler
 
 
+# --- synth --------------------------------------------------------------------
+
+
+def _lat_lon(text: str) -> tuple[float, float]:
+    """argparse type for "LAT,LON"."""
+    try:
+        lat, lon = (float(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected LAT,LON in degrees, got {text!r}") from None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise argparse.ArgumentTypeError(f"({lat}, {lon}) is not on Earth")
+    return lat, lon
+
+
+def _configured_receiver() -> tuple[float, float] | None:
+    try:
+        return load_config().receiver
+    except FileNotFoundError:
+        return None
+
+
+def _read_messages(path: Path) -> list[tuple[int, int]]:
+    """Hex messages, one per line; AVR's *...; wrapping, blank lines and # comments allowed."""
+    messages = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        try:
+            messages.append(from_hex(text.removeprefix("*").removesuffix(";")))
+        except ValueError as e:
+            raise ValueError(f"{path} line {lineno}: {e}") from None
+    return messages
+
+
+def _synth(args: argparse.Namespace) -> int:
+    rng = np.random.default_rng(args.seed)
+    amplitude = amplitude_for_snr(args.snr, args.noise_rms)
+    max_offset_hz = args.max_freq_offset_khz * 1e3
+
+    if args.scenario:
+        receiver = args.receiver or _configured_receiver()
+        if receiver is None:
+            print(
+                "adsb synth: no receiver location. Pass --receiver LAT,LON or set [receiver]"
+                " in config.local.toml (see config.local.example.toml).",
+                file=sys.stderr,
+            )
+            return 1
+        duration_s = args.minutes * 60
+        fleet = random_aircraft(
+            args.aircraft, receiver, duration_s, rng=rng, max_freq_offset_hz=max_offset_hz
+        )
+        plan = schedule(fleet, duration_s, amplitude=amplitude, rng=rng)
+        source = f"from {len(fleet)} aircraft"
+    else:
+        try:
+            messages = _read_messages(args.messages)
+        except (OSError, ValueError) as e:
+            print(f"adsb synth: {e}", file=sys.stderr)
+            return 1
+        gap_s = args.gap_us * 1e-6
+        plan = from_messages(
+            messages,
+            gap_s=gap_s,
+            overlap=args.overlap,
+            amplitude=amplitude,
+            max_freq_offset_hz=max_offset_hz,
+            rng=rng,
+        )
+        duration_s = (plan[-1][0].start_hi / HI_RATE_HZ if plan else 0.0) + gap_s
+        source = f"from {args.messages}"
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    chunks = render(
+        [tx for tx, _ in plan],
+        round(duration_s * SAMPLE_RATE_HZ),
+        noise_rms=args.noise_rms,
+        rng=rng,
+    )
+    written = write_iq_file(args.out, chunks)
+    truth_path = args.out.with_suffix(".truth.jsonl")
+    write_truth(truth_path, [truth for _, truth in plan])
+    print(
+        f"wrote {args.out}: {written:,} samples ({written / SAMPLE_RATE_HZ:.1f} s),"
+        f" {len(plan):,} messages {source}; truth in {truth_path}"
+    )
+    return 0
+
+
+def _add_synth(sub: argparse._SubParsersAction) -> None:
+    text = "Write a synthetic IQ file plus its ground truth (files only; never transmits)."
+    p = sub.add_parser("synth", help=text, description=text)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--scenario", action="store_true", help="simulate aircraft near the receiver")
+    mode.add_argument(
+        "--messages", type=Path, metavar="FILE", help="one hex (or AVR *hex;) message per line"
+    )
+    p.add_argument("--aircraft", type=int, default=20, help="scenario: aircraft (default 20)")
+    p.add_argument("--minutes", type=float, default=5.0, help="scenario: length (default 5)")
+    p.add_argument(
+        "--snr",
+        type=float,
+        default=15.0,
+        help="dB: pulse amplitude before the receiver filter over noise (default 15)",
+    )
+    p.add_argument(
+        "--noise-rms", type=float, default=5.0, help="complex noise RMS in ADC counts (default 5)"
+    )
+    p.add_argument(
+        "--max-freq-offset-khz",
+        type=float,
+        default=100.0,
+        help="largest carrier offset (default 100)",
+    )
+    p.add_argument(
+        "--gap-us", type=float, default=1000.0, help="messages: spacing in us (default 1000)"
+    )
+    p.add_argument(
+        "--overlap",
+        type=float,
+        default=0.0,
+        help="messages: fraction that overlap the previous one (default 0)",
+    )
+    p.add_argument("--seed", type=int, default=0, help="random seed (default 0)")
+    p.add_argument(
+        "--receiver",
+        type=_lat_lon,
+        metavar="LAT,LON",
+        help="scenario: receiver location (default: config.local.toml)",
+    )
+    p.add_argument("--out", type=Path, required=True, help="IQ file to write; truth goes beside it")
+    p.set_defaults(handler=_synth)
+
+
+# --- Parser -------------------------------------------------------------------
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m adsb",
@@ -26,15 +173,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
-    commands = [
+    stubs = [
         ("decode", "M4", "Demodulate an IQ file and print AVR lines with decoded fields."),
         ("run", "M5", "Track aircraft and write aircraft.json."),
-        ("synth", "M3", "Write a synthetic IQ file (files only; never transmits)."),
-        ("serve", "M7", "Serve the web map in public/."),
     ]
-    for name, milestone, help_text in commands:
+    for name, milestone, help_text in stubs:
         p = sub.add_parser(name, help=help_text, description=help_text)
         p.set_defaults(handler=_not_implemented(name, milestone))
+
+    _add_synth(sub)
+
+    text = "Serve the web map in public/."
+    p = sub.add_parser("serve", help=text, description=text)
+    p.set_defaults(handler=_not_implemented("serve", "M7"))
 
     return parser
 

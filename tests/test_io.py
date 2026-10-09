@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from adsb.io import CENTRE, from_uint8_iq, read_iq_file, to_uint8_iq
+from adsb.io import CENTRE, from_uint8_iq, read_iq_file, to_uint8_iq, write_iq_file
 
 in_range = st.floats(-127.0, 127.0)
 
@@ -56,3 +56,11 @@ def test_read_iq_file(tmp_path: Path, as_str: bool) -> None:
     path.write_bytes(bytes([0, 255, 127, 128]))
     samples = read_iq_file(str(path) if as_str else path)
     assert samples.tolist() == [complex(-127.5, 127.5), complex(-0.5, 0.5)]
+
+
+def test_write_iq_file_streams_chunks(tmp_path: Path) -> None:
+    chunks = [np.array([complex(1.2, -3.7), complex(0, 0)]), np.array([complex(-127.5, 127.5)])]
+    path = tmp_path / "out.bin"
+    assert write_iq_file(path, iter(chunks)) == 3
+    back = read_iq_file(path)
+    assert back.tolist() == from_uint8_iq(to_uint8_iq(np.concatenate(chunks))).tolist()
