@@ -1,1 +1,46 @@
-"""Field decoders, one module per message type. Built in M2."""
+"""Field decoders, one module per message type, and type-code dispatch.
+
+`decode_extended_squitter` takes a Message that already passed the CRC policy
+and hands its ME field to the decoder for its type code (ME bits 1-5):
+
+    1-4     identification          decode/ident.py
+    9-18    airborne position       decode/position.py (barometric altitude)
+    19      airborne velocity       decode/velocity.py
+    20-22   airborne position       decode/position.py (GNSS height, undecoded)
+
+Everything else returns None for now: TC 0 (no position), surface position
+(5-8), and TC 23-31, including the stretch-goal status messages (28, 29, 31).
+
+DF18 is decoded only for CF 0 and 1, the ADS-B devices that use the same ME
+formats as DF17. TIS-B and ADS-R (CF 2-7) are not decoded yet.
+"""
+
+from adsb.bits import bits, me_bits
+from adsb.decode.ident import Identification, decode_identification
+from adsb.decode.position import BARO_TCS, GNSS_TCS, AirbornePosition, decode_airborne_position
+from adsb.decode.velocity import AirVelocity, GroundVelocity, decode_velocity
+from adsb.message import Message
+
+IDENT_TCS = range(1, 5)
+VELOCITY_TC = 19
+DF18_ADSB_CFS = (0, 1)
+
+EsPayload = Identification | AirbornePosition | GroundVelocity | AirVelocity
+
+
+def decode_extended_squitter(msg: Message) -> EsPayload | None:
+    """Decode the ME field of an accepted DF17/18 message, or return None if unsupported."""
+    if msg.df == 18:
+        if bits(msg.raw, msg.nbits, 6, 8) not in DF18_ADSB_CFS:
+            return None
+    elif msg.df != 17:
+        return None
+
+    tc = me_bits(msg.raw, 1, 5)
+    if tc in IDENT_TCS:
+        return decode_identification(msg.raw)
+    if tc in BARO_TCS or tc in GNSS_TCS:
+        return decode_airborne_position(msg.raw)
+    if tc == VELOCITY_TC:
+        return decode_velocity(msg.raw)
+    return None

@@ -270,3 +270,13 @@ def test_air_encoder_rejects_unrepresentable_values(kwargs: dict) -> None:
     kwargs.setdefault("airspeed_type", "IAS")
     with pytest.raises(ValueError):
         air_velocity_me(vrate_fpm=0, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("v_e", "v_n", "track"), [(0, 0, 0.0), (0, 5, 0.0), (-3, 0, 270.0), (0, -7, 180.0)]
+)
+def test_stationary_and_axis_aligned_tracks_match_pymodes(v_e: int, v_n: int, track: float) -> None:
+    msg = velocity_msg(ground_velocity_me(v_e, v_n, vrate_fpm=0))
+    ours = decode_velocity(msg)
+    assert isinstance(ours, GroundVelocity) and ours.track_deg == track
+    assert pyModeS.decode(to_hex(msg, 112))["track"] == track
