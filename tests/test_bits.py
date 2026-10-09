@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from adsb.bits import bits, flip_bit, me_bits
+from adsb.bits import bits, flip_bit, me_bits, put_bits, put_me_bits
 from tests.vectors import (
     ALL_VECTORS,
     IDENT_KLM1023,
@@ -125,3 +125,45 @@ def test_bits_rejects_message_wider_than_length(msg: int) -> None:
 def test_flip_bit_rejects_bad_position(pos: int) -> None:
     with pytest.raises(ValueError):
         flip_bit(0, 56, pos)
+
+
+# --- Writing fields (the encoders' side) -----------------------------------
+
+
+@given(message_and_range(), st.data())
+def test_put_bits_then_bits_round_trips(
+    case: tuple[int, int, int, int], data: st.DataObject
+) -> None:
+    _, nbits, start, end = case
+    value = data.draw(st.integers(0, (1 << (end - start + 1)) - 1))
+    placed = put_bits(value, nbits, start, end)
+    assert bits(placed, nbits, start, end) == value
+    # Nothing outside the field is touched.
+    assert placed & ~(((1 << (end - start + 1)) - 1) << (nbits - end)) == 0
+
+
+@given(st.data())
+def test_put_me_bits_lands_where_me_bits_reads(data: st.DataObject) -> None:
+    start = data.draw(st.integers(1, 56))
+    end = data.draw(st.integers(start, 56))
+    value = data.draw(st.integers(0, (1 << (end - start + 1)) - 1))
+    me = put_me_bits(value, start, end)
+    msg = put_bits(me, 112, 33, 88)
+    assert me_bits(msg, start, end) == value
+
+
+@pytest.mark.parametrize("value", [-1, 1 << 5])
+def test_put_bits_rejects_value_that_does_not_fit(value: int) -> None:
+    with pytest.raises(ValueError):
+        put_bits(value, 112, 1, 5)
+
+
+@pytest.mark.parametrize(("start", "end"), [(0, 5), (1, 113), (6, 5)])
+def test_put_bits_rejects_bad_range(start: int, end: int) -> None:
+    with pytest.raises(ValueError):
+        put_bits(0, 112, start, end)
+
+
+def test_put_me_bits_rejects_bad_range() -> None:
+    with pytest.raises(ValueError):
+        put_me_bits(0, 1, 57)

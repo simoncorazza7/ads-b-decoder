@@ -141,8 +141,8 @@ If anything here disagrees with the references, the references win. They are:
 **Identification (TC 1–4).**
 
 - ME 6–8 is the emitter category.
-- ME 9–56 holds eight 6-bit characters: 1–26 → A–Z, 32 → space, 48–57 → 0–9. Any other value is invalid.
-- Strip trailing spaces.
+- ME 9–56 holds eight 6-bit characters: 1–26 → A–Z, 32 → space, 48–57 → 0–9. Any other value is invalid; show it as `#`, as pyModeS does.
+- Strip leading and trailing spaces (pyModeS strips both ends); keep inner spaces.
 
 **Airborne position (TC 9–18).**
 

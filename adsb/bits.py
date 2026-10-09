@@ -38,6 +38,31 @@ def me_bits(msg: int, start: int, end: int) -> int:
     return bits(msg, 112, start + ME_OFFSET, end + ME_OFFSET)
 
 
+def put_bits(value: int, nbits: int, start: int, end: int) -> int:
+    """Return `value` placed in bits `start`..`end` of an otherwise-zero `nbits`-bit message.
+
+    The inverse of `bits()`: OR several of these together to build a message.
+    """
+    if nbits not in MESSAGE_LENGTHS:
+        raise ValueError(f"message length must be 56 or 112 bits, not {nbits}")
+    if not 1 <= start <= end <= nbits:
+        raise ValueError(f"bit range {start}-{end} is outside 1-{nbits}")
+    width = end - start + 1
+    if not 0 <= value < 1 << width:
+        raise ValueError(f"{value} does not fit in {width} bits")
+    return value << (nbits - end)
+
+
+def put_me_bits(value: int, start: int, end: int) -> int:
+    """Return `value` placed in ME bits `start`..`end` of an otherwise-zero 56-bit ME field.
+
+    The inverse of `me_bits()`, for building the ME that encoders pass on.
+    """
+    if not 1 <= start <= end <= ME_LENGTH:
+        raise ValueError(f"ME bit range {start}-{end} is outside 1-{ME_LENGTH}")
+    return put_bits(value, 112, start + ME_OFFSET, end + ME_OFFSET) >> (112 - ME_OFFSET - ME_LENGTH)
+
+
 def flip_bit(msg: int, nbits: int, pos: int) -> int:
     """Return the message with bit `pos` (1-indexed) inverted."""
     require_message(msg, nbits)
