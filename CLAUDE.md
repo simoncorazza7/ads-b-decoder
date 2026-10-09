@@ -44,6 +44,7 @@ py -3.14 -m venv .venv                              # macOS/Linux: python3 -m ve
 .venv\Scripts\activate                              # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q
+pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
 ruff check .
 ruff format .
 python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
@@ -290,10 +291,10 @@ Build:
 - encoders for the same types
 
 Done when:
-- [ ] All vectors pass.
-- [ ] Hypothesis encode → decode round trips pass for every type.
-- [ ] CPR round trips land within 10 m for |lat| < 80°. Rejecting a pair at a zone boundary is fine; returning a wrong position never is.
-- [ ] Messages from our encoders also decode correctly in pyModeS.
+- [x] All vectors pass.
+- [x] Hypothesis encode → decode round trips pass for every type.
+- [x] CPR round trips land within 10 m for |lat| < 80°. Rejecting a pair at a zone boundary is fine; returning a wrong position never is.
+- [x] Messages from our encoders also decode correctly in pyModeS.
 
 ### M3 Synthetic signal generator (files only)
 
@@ -389,7 +390,7 @@ Done when:
 
 - [x] M0 Scaffolding
 - [x] M1 CRC and framing
-- [ ] M2 Field decoders and encoders
+- [x] M2 Field decoders and encoders
 - [ ] M3 Synthetic signal generator
 - [ ] M4 Demodulator
 - [ ] M5 Tracker and outputs
