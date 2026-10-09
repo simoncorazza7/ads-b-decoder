@@ -11,6 +11,8 @@ sample_rate_hz = 2_000_000
 cpr_pair_max_age_s = 10
 # Drop an aircraft after this long without any message.
 aircraft_expiry_s = 60
+# Refuse positions further than this from the receiver (when its location is known).
+max_range_nm = 300
 
 [output]
 json_dir = "public/data"

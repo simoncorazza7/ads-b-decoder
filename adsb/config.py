@@ -19,6 +19,7 @@ class Config:
     sample_rate_hz: int
     cpr_pair_max_age_s: float
     aircraft_expiry_s: float
+    max_range_nm: float
     json_dir: str
     json_interval_s: float
     receiver: tuple[float, float] | None  # (lat_deg, lon_deg), from config.local.toml only
@@ -61,6 +62,7 @@ def load_config(directory: Path | str | None = None) -> Config:
         sample_rate_hz=merged["input"]["sample_rate_hz"],
         cpr_pair_max_age_s=merged["tracker"]["cpr_pair_max_age_s"],
         aircraft_expiry_s=merged["tracker"]["aircraft_expiry_s"],
+        max_range_nm=merged["tracker"]["max_range_nm"],
         json_dir=merged["output"]["json_dir"],
         json_interval_s=merged["output"]["json_interval_s"],
         receiver=_receiver(merged.get("receiver")),
