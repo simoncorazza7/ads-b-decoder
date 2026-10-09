@@ -9,10 +9,10 @@ import pytest
 
 from adsb.io import read_iq_file
 from adsb.scenario import read_truth
-from tests.vectors import DF11_ACQ, IDENT_KLM1023, POS_EVEN
+from tests.vectors import ALL_VECTORS, DF11_ACQ, DF11_IID, IDENT_KLM1023, POS_EVEN
 
 SUBCOMMANDS = ["decode", "run", "synth", "serve"]
-STUBS = {"decode": "M4", "run": "M5", "serve": "M7"}
+STUBS = {"run": "M5", "serve": "M7"}
 RECEIVER = "52.0,4.5"  # a public test location
 
 
@@ -172,3 +172,49 @@ def test_bad_receiver_is_refused(tmp_path: Path, receiver: str) -> None:
         str(tmp_path / "x.bin"),
     ]
     assert run_cli(*args).returncode != 0
+
+
+# --- decode -----------------------------------------------------------------
+
+
+DECODE_MESSAGES = [v.msg_hex for v in ALL_VECTORS] + [DF11_ACQ.msg_hex, DF11_IID.msg_hex]
+
+
+def synthetic_file(tmp_path: Path) -> Path:
+    """The vectors (plus a DF11 squitter, then a DF11 with an IID) at 25 dB."""
+    messages = tmp_path / "msgs.txt"
+    messages.write_text("\n".join(DECODE_MESSAGES) + "\n", encoding="utf-8")
+    out = tmp_path / "msgs.bin"
+    args = ["synth", "--messages", str(messages), "--snr", "25", "--seed", "1", "--out", str(out)]
+    assert run_cli(*args).returncode == 0
+    return out
+
+
+def test_decode_help_lists_its_options() -> None:
+    out = run_cli("decode", "--help").stdout
+    assert "--ifile" in out and "--raw" in out
+
+
+def test_decode_needs_an_input_file() -> None:
+    assert run_cli("decode").returncode == 2
+
+
+def test_decode_raw_prints_every_message_as_avr(tmp_path: Path) -> None:
+    result = run_cli("decode", "--ifile", str(synthetic_file(tmp_path)), "--raw")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"*{h};" for h in DECODE_MESSAGES]
+    assert "7 messages (0 with a corrected bit): DF11 2, DF17 5" in result.stderr
+
+
+def test_decode_adds_a_summary_line_per_message(tmp_path: Path) -> None:
+    result = run_cli("decode", "--ifile", str(synthetic_file(tmp_path)))
+    lines = result.stdout.splitlines()
+    assert lines[0::2] == [f"*{h};" for h in DECODE_MESSAGES]
+    assert "ident KLM1023" in lines[1]
+    assert all(line.startswith("  t=") for line in lines[1::2])
+
+
+def test_decode_reports_a_missing_file(tmp_path: Path) -> None:
+    result = run_cli("decode", "--ifile", str(tmp_path / "nope.bin"))
+    assert result.returncode == 1
+    assert "nope.bin" in result.stderr

@@ -6,14 +6,18 @@ never advertises options that do nothing yet.
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
 
 from adsb.config import load_config
-from adsb.io import SAMPLE_RATE_HZ, write_iq_file
-from adsb.message import from_hex
+from adsb.decode import decode_extended_squitter
+from adsb.demod import demodulate_chunks
+from adsb.io import SAMPLE_RATE_HZ, read_chunks, write_iq_file
+from adsb.message import KnownAddresses, from_hex
+from adsb.output import avr_line, describe
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 
@@ -26,6 +30,38 @@ def _not_implemented(name: str, milestone: str) -> Handler:
         return 1
 
     return handler
+
+
+# --- decode -------------------------------------------------------------------
+
+
+def _decode(args: argparse.Namespace) -> int:
+    if not args.ifile.is_file():
+        print(f"adsb decode: no such file: {args.ifile}", file=sys.stderr)
+        return 1
+    by_df: Counter[int] = Counter()
+    corrected = 0
+    for d in demodulate_chunks(read_chunks(args.ifile), KnownAddresses()):
+        print(avr_line(d.message))
+        if not args.raw:
+            print("  " + describe(d, decode_extended_squitter(d.message)))
+        by_df[d.message.df] += 1
+        corrected += d.message.corrected_bit is not None
+    counts = ", ".join(f"DF{df} {n}" for df, n in sorted(by_df.items()))
+    total = sum(by_df.values())
+    print(
+        f"adsb decode: {total} messages ({corrected} with a corrected bit): {counts}",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _add_decode(sub: argparse._SubParsersAction) -> None:
+    text = "Demodulate an IQ file and print AVR lines with decoded fields."
+    p = sub.add_parser("decode", help=text, description=text)
+    p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
+    p.add_argument("--raw", action="store_true", help="print only the AVR lines")
+    p.set_defaults(handler=_decode)
 
 
 # --- synth --------------------------------------------------------------------
@@ -173,13 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
-    stubs = [
-        ("decode", "M4", "Demodulate an IQ file and print AVR lines with decoded fields."),
-        ("run", "M5", "Track aircraft and write aircraft.json."),
-    ]
-    for name, milestone, help_text in stubs:
-        p = sub.add_parser(name, help=help_text, description=help_text)
-        p.set_defaults(handler=_not_implemented(name, milestone))
+    _add_decode(sub)
+
+    text = "Track aircraft and write aircraft.json."
+    p = sub.add_parser("run", help=text, description=text)
+    p.set_defaults(handler=_not_implemented("run", "M5"))
 
     _add_synth(sub)
 
