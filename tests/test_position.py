@@ -12,6 +12,8 @@ from pyModeS import util
 from adsb.bits import put_me_bits
 from adsb.decode.position import (
     CPR_SCALE,
+    DLAT_EVEN,
+    DLAT_ODD,
     NL,
     AirbornePosition,
     cpr_global,
@@ -291,3 +293,53 @@ def test_position_encoder_rejects_other_type_codes(tc: int) -> None:
 def test_cpr_encoder_rejects_impossible_positions(lat: float, lon: float) -> None:
     with pytest.raises(ValueError):
         cpr_encode(lat, lon, odd=False)
+
+
+# --- Zone edges (regression: floor(x / d) and x mod d taken separately) ----
+
+
+def zone_edge_values(step: float, lo: int, hi: int) -> list[float]:
+    """Each multiple of `step` from lo to hi-1, plus the floats either side of it."""
+    values = []
+    for k in range(lo, hi):
+        edge = k * step
+        values += [math.nextafter(edge, -math.inf), edge, math.nextafter(edge, math.inf)]
+    return values
+
+
+@pytest.mark.parametrize(
+    ("lat", "lon", "odd", "ref_lon"),
+    [
+        # Found by Hypothesis: the reference had wrapped to -180, the same meridian.
+        (0.0, 179.99999999999997, True, -180.0),
+        (-78.00000000000001, -5e-324, False, -5e-324),  # ref / dlon underflows to -0.0
+        (-54.0, -180.0, True, -180.0),
+    ],
+)
+def test_local_decode_at_zone_edges(lat: float, lon: float, odd: bool, ref_lon: float) -> None:
+    lat_cpr, lon_cpr = cpr_encode(lat, lon, odd=odd)
+    fix = cpr_local(lat_cpr, lon_cpr, odd=odd, ref_lat=lat, ref_lon=ref_lon)
+    assert distance_m(lat, lon, *fix) <= MAX_ERROR_M
+
+
+def test_round_trips_at_every_zone_edge() -> None:
+    # Latitude edges of both zone sizes, against longitudes on the edges of every
+    # longitude-zone width from 360/59 to 360/30, and both decoders. Before the
+    # fix, 9,771 global and 17,814 local decodes here landed a zone or more away.
+    lat_edges = [x for d in (DLAT_EVEN, DLAT_ODD) for x in zone_edge_values(d, -14, 15)]
+    lon_edges = [0.0, 3.3, -120.7, 179.99999999999997, -180.0] + [
+        x for n in range(30, 60) for x in zone_edge_values(360 / n, -3, 4) if -180 <= x < 180
+    ]
+    wrong = []
+    for lat in (x for x in lat_edges if abs(x) < 80):
+        for lon in lon_edges:
+            even, odd = encode_pair(lat, lon)
+            for odd_newer in (False, True):
+                fix = cpr_global(even, odd, odd_newer=odd_newer)
+                if fix is not None and distance_m(lat, lon, *fix) > MAX_ERROR_M:
+                    wrong.append(("global", lat, lon, odd_newer))
+            for is_odd, (lat_cpr, lon_cpr) in ((False, even), (True, odd)):
+                fix = cpr_local(lat_cpr, lon_cpr, odd=is_odd, ref_lat=lat, ref_lon=lon)
+                if distance_m(lat, lon, *fix) > MAX_ERROR_M:
+                    wrong.append(("local", lat, lon, is_odd))
+    assert wrong == []

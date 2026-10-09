@@ -162,6 +162,8 @@ If anything here disagrees with the references, the references win. They are:
 
 **CPR (airborne).** These formulas were checked against pyModeS on 3,000 random positions across all four hemispheres. `mod` means floor modulo (Python `%`), never C's `fmod`; the difference matters for negative coordinates.
 
+Never take `floor(x/d)` and `x mod d` from separate operations. In floating point the division is rounded but the `mod` is exact, so at a zone edge they can disagree by one and place the aircraft a whole zone (hundreds of km) away. Use one `floor` (local decode) or one `divmod` (encode), as below. Hypothesis found this in M2, and `test_round_trips_at_every_zone_edge` guards it.
+
 ```
 NZ = 15;  dlat_even = 360/60;  dlat_odd = 360/59
 lat_e, lon_e, lat_o, lon_o = CPR field / 2**17            # fractions in [0, 1)
@@ -176,21 +178,23 @@ Global decode: one even + one odd frame, same aircraft, at most 10 s apart
   if NL(Lat_even) != NL(Lat_odd): discard the pair         # straddles a zone boundary
   even newer: Lat = Lat_even; nl = NL(Lat); ni = max(nl, 1);     frac = lon_e
   odd newer:  Lat = Lat_odd;  nl = NL(Lat); ni = max(nl - 1, 1); frac = lon_o
+  if abs(Lat) > 90: discard the pair                         # impossible: corrupt frames
   m   = floor(lon_e*(nl - 1) - lon_o*nl + 0.5)
   Lon = (360/ni) * ((m mod ni) + frac)                     # if >= 180: -= 360
 
 Local decode: one frame, reference within 180 NM; i = 0 even, 1 odd
   dlat = 360/(60 - i)
-  j    = floor(lat_ref/dlat) + floor((lat_ref mod dlat)/dlat - lat_cpr + 0.5)
+  j    = floor(lat_ref/dlat - lat_cpr + 0.5)               # one floor, as pyModeS
   Lat  = dlat * (j + lat_cpr)
   dlon = 360/max(NL(Lat) - i, 1)
-  m    = floor(lon_ref/dlon) + floor((lon_ref mod dlon)/dlon - lon_cpr + 0.5)
+  m    = floor(lon_ref/dlon - lon_cpr + 0.5)
   Lon  = dlon * (m + lon_cpr)                              # wrap into [-180, 180)
 
 Encode (for synthetic data and round-trip tests); i = 0 even, 1 odd
   dlat = 360/(60 - i)
-  yz   = floor(2**17 * (lat mod dlat)/dlat + 0.5)
-  rlat = dlat * (yz/2**17 + floor(lat/dlat))
+  zone, rem = divmod(lat, dlat)                            # one divmod, never two ops
+  yz   = floor(2**17 * rem/dlat + 0.5)
+  rlat = dlat * (yz/2**17 + zone)
   dlon = 360/max(NL(rlat) - i, 1)
   xz   = floor(2**17 * (lon mod dlon)/dlon + 0.5)
   LAT-CPR = yz mod 2**17;  LON-CPR = xz mod 2**17

@@ -12,15 +12,21 @@ def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
 
     i = 0 even, 1 odd:
 
-        dlat = 360 / (60 - i)
-        yz   = floor(2**17 * (lat mod dlat) / dlat + 0.5)
-        rlat = dlat * (yz / 2**17 + floor(lat / dlat))
-        dlon = 360 / max(NL(rlat) - i, 1)
-        xz   = floor(2**17 * (lon mod dlon) / dlon + 0.5)
+        dlat       = 360 / (60 - i)
+        zone, rem  = divmod(lat, dlat)       # floor(lat / dlat) and lat mod dlat
+        yz         = floor(2**17 * rem / dlat + 0.5)
+        rlat       = dlat * (yz / 2**17 + zone)
+        dlon       = 360 / max(NL(rlat) - i, 1)
+        xz         = floor(2**17 * (lon mod dlon) / dlon + 0.5)
 
     rlat is the latitude the receiver will decode, so NL is taken there rather
     than at `lat`. Both fields are reduced mod 2**17: rounding up to a full zone
     wraps to 0.
+
+    The zone and remainder must come from one divmod. Computed separately, the
+    rounded floor(lat / dlat) and the exact `lat mod dlat` can disagree by one
+    at a zone edge, which puts rlat a zone away; NL(rlat) is then wrong and so
+    is the encoded longitude (by 15 degrees in one case found).
     """
     if not (math.isfinite(lat) and math.isfinite(lon)):
         raise ValueError(f"position must be finite, not ({lat}, {lon})")
@@ -28,8 +34,9 @@ def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
         raise ValueError(f"latitude {lat} is outside -90 to 90")
     i = int(odd)
     dlat = 360 / (60 - i)
-    yz = math.floor(CPR_SCALE * (lat % dlat) / dlat + 0.5)
-    rlat = dlat * (yz / CPR_SCALE + math.floor(lat / dlat))
+    zone, rem = divmod(lat, dlat)
+    yz = math.floor(CPR_SCALE * rem / dlat + 0.5)
+    rlat = dlat * (yz / CPR_SCALE + zone)
     dlon = 360 / max(NL(rlat) - i, 1)
     xz = math.floor(CPR_SCALE * (lon % dlon) / dlon + 0.5)
     return yz % CPR_SCALE, xz % CPR_SCALE

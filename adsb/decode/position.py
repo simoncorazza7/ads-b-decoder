@@ -177,15 +177,27 @@ def cpr_global(
 def cpr_local(
     lat_cpr: int, lon_cpr: int, *, odd: bool, ref_lat: float, ref_lon: float
 ) -> tuple[float, float]:
-    """Decode one frame against a reference position within about 180 NM."""
+    """Decode one frame against a reference position within about 180 NM.
+
+    The zone index is the one that puts the aircraft nearest the reference:
+
+        j = floor(ref_lat / dlat - lat_cpr + 0.5)
+
+    The Riddle and CLAUDE.md split this into floor(ref / d) + floor((ref mod d)
+    / d - cpr + 0.5), which is equal on paper but not in floating point:
+    `ref mod d` is exact while `ref / d` is rounded, so at a zone edge they can
+    disagree by one and count the same zone twice, putting the aircraft a whole
+    zone (hundreds of km) away. A single floor, as pyModeS uses, can't. Hypothesis
+    found this at lon 179.99999999999997.
+    """
     i = int(odd)
     lat_c, lon_c = lat_cpr / CPR_SCALE, lon_cpr / CPR_SCALE
 
     dlat = 360 / (60 - i)
-    j = math.floor(ref_lat / dlat) + math.floor((ref_lat % dlat) / dlat - lat_c + 0.5)
+    j = math.floor(ref_lat / dlat - lat_c + 0.5)
     lat = dlat * (j + lat_c)
 
     dlon = 360 / max(NL(lat) - i, 1)
-    m = math.floor(ref_lon / dlon) + math.floor((ref_lon % dlon) / dlon - lon_c + 0.5)
+    m = math.floor(ref_lon / dlon - lon_c + 0.5)
     lon = dlon * (m + lon_c)
     return lat, (lon + 180) % 360 - 180
