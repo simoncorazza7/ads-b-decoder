@@ -7,6 +7,7 @@ different order, so they agree to 1e-9.
 """
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -16,9 +17,9 @@ from hypothesis import strategies as st
 
 from adsb import demod, demod_fast
 from adsb.bits import flip_bit
-from adsb.crc import remainder, remainder_by_table
+from adsb.crc import PI_MASK, parity, remainder, remainder_by_table
 from adsb.io import chunked, read_chunks
-from adsb.message import KnownAddresses, from_hex
+from adsb.message import KnownAddresses, check_message, from_hex, message_length
 from adsb.scenario import from_messages
 from adsb.synth import Transmission, amplitude_for_snr, render
 from tests.test_demod import GAP, NOISE_RMS, aligned_start, scenario_pool, signal
@@ -77,6 +78,116 @@ def test_table_crc_equals_the_long_division(case: tuple[int, int]) -> None:
 @pytest.mark.parametrize("vec", ALL_VECTORS, ids=lambda v: v.msg_hex)
 def test_table_crc_on_the_vectors(vec) -> None:
     assert remainder_by_table(int(vec.msg_hex, 16), 112) == 0
+
+
+# --- The fast path's building blocks ------------------------------------------------
+
+
+@settings(deadline=None)
+@given(
+    seed=st.integers(0, 2**32 - 1),
+    size=st.integers(1, 3001),
+    scale=st.sampled_from([1.0, 1e-30, 1e30]),
+    levels=st.sampled_from([None, 2, 50]),
+)
+def test_noise_floor_is_the_median(seed: int, size: int, scale: float, levels: int | None) -> None:
+    rng = np.random.default_rng(seed)
+    values = rng.integers(0, levels, size) if levels else rng.random(size)  # with ties, or not
+    mag = (values * scale).astype(np.float32)
+    assert demod_fast.noise_floor(mag) == demod.noise_floor(mag)
+
+
+@pytest.mark.parametrize("bad", [-1.0, np.nan, np.inf])
+def test_noise_floor_falls_back_on_values_selection_cannot_rank(bad: float) -> None:
+    mag = np.array([3, 1, bad, 2, 5], dtype=np.float32)
+    assert demod_fast.noise_floor(mag) == pytest.approx(demod.noise_floor(mag), nan_ok=True)
+
+
+@settings(max_examples=30, deadline=None)
+@given(seed=st.integers(0, 2**32 - 1), size=st.integers(1, 3 * demod_fast.BLOCK))
+def test_half_sample_shift_is_bit_for_bit_the_reference(seed: int, size: int) -> None:
+    rng = np.random.default_rng(seed)
+    samples = (rng.integers(0, 256, (size, 2)) - 127.5).astype(np.float32)
+    samples = samples[:, 0] + 1j * samples[:, 1]
+    ref = demod.half_sample_shift(samples)
+    with ThreadPoolExecutor(4) as pool:
+        for fast in (
+            demod_fast.half_sample_shift(samples),
+            demod_fast.half_sample_shift(samples, pool),
+        ):
+            assert fast.dtype == ref.dtype
+            assert np.array_equal(fast.view(np.uint32), ref.view(np.uint32))
+
+
+def test_preamble_mask_is_the_reference_test_everywhere() -> None:
+    samples, _ = signal([from_hex(v.msg_hex) for v in ALL_VECTORS] * 40, gap=337)
+    m = demod.magnitude(samples).astype(np.float64)
+    level = 2.0 * demod.noise_floor(m.astype(np.float32))
+    as_list = m.tolist()
+    ref = [
+        demod._is_preamble(as_list, j, level) for j in range(len(m) - demod_fast.SHORTEST_SPAN + 1)
+    ]
+    assert sum(ref) >= 200
+    with ThreadPoolExecutor(4) as pool:
+        for fast in (demod_fast.preamble_mask(m, level), demod_fast.preamble_mask(m, level, pool)):
+            assert fast.tolist() == ref
+
+
+@settings(deadline=None)  # the first use of each phase fills its table (~0.15 s)
+@given(
+    g=st.integers(0, len(demod.PHASE_GRID) - 1),
+    coarse=st.integers(0, len(demod.FREQ_GRID) - 1),
+    fine=st.integers(0, len(demod.FINE_OFFSETS) - 1),
+)
+def test_coherent_slicing_reuses_exactly_the_reference_weights(
+    g: int, coarse: int, fine: int
+) -> None:
+    # demod.slice_coherent computes _complex_weights for its one omega; the fast
+    # path takes that row from the fine grid's table instead.
+    tables = demod_fast._tables()
+    tables.ensure_fine([g])
+    omega = float(demod.FREQ_GRID[coarse] + demod.FINE_OFFSETS[fine])
+    ref = demod._complex_weights(demod.PHASE_GRID[g], np.array([omega]))[0]
+    assert np.array_equal(tables.retry.fine_re[g, coarse][:, fine], ref.real)
+    assert np.array_equal(tables.retry.fine_im[g, coarse][:, fine], ref.imag)
+
+
+ACCEPTED_DFS = sorted({0, 4, 5, 11, 16, 17, 18, 20, 21})
+
+
+@st.composite
+def nearly_valid(draw: st.DrawFn) -> tuple[int, int]:
+    """A message whose remainder is 0, an IID, an address, or one of those plus a bit error."""
+    df = draw(st.sampled_from(ACCEPTED_DFS))
+    nbits = message_length(df)
+    msg = (df << (nbits - 5)) | draw(st.integers(0, (1 << (nbits - 5)) - 1))
+    msg = (msg & ~PI_MASK) | parity(msg, nbits)
+    msg ^= draw(st.sampled_from([0, draw(st.integers(1, 127)), draw(st.integers(0, PI_MASK))]))
+    if draw(st.booleans()):
+        msg = flip_bit(msg, nbits, draw(st.integers(6, nbits)))
+    return msg, nbits
+
+
+@given(nearly_valid(), st.sets(st.integers(0, 0xFFFFFF), max_size=3), st.booleans())
+def test_accepted_with_no_known_addresses_means_accepted_whatever_is_known(
+    case: tuple[int, int], others: set[int], include_own: bool
+) -> None:
+    # demod_fast skips the retries for a position whose plain slicing passes with
+    # no known addresses, because knowing addresses can only accept more.
+    msg, nbits = case
+    alone = check_message(msg, nbits, demod_fast.NO_ADDRESSES)
+    if alone is None:
+        return
+    known = set(others) | ({alone.icao, remainder(msg, nbits)} if include_own else set())
+    assert check_message(msg, nbits, known) == alone
+
+
+def test_the_number_of_threads_changes_nothing() -> None:
+    samples = offset_signal(-5, 13.0, count=60, seed=7)  # half a sample off: retries matter
+    one = list(demod_fast.demodulate_chunks(chunked([samples], 3000), threads=1))
+    many = list(demod_fast.demodulate_chunks(chunked([samples], 3000), threads=6))
+    assert len(one) > 20
+    assert_same_results(one, many)
 
 
 # --- Identity on synthetic signals ----------------------------------------------------
