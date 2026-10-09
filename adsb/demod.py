@@ -71,6 +71,7 @@ time is (sample + phase) / 2 MS/s.
 """
 
 import cmath
+import functools
 import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -286,6 +287,8 @@ def slice_with_phase(
 
 
 FREQ_GRID = np.linspace(-0.5, 0.5, 201)  # carrier advance, rad/sample: +-160 kHz at 2 MS/s
+_STEP = FREQ_GRID[1] - FREQ_GRID[0]
+FINE_OFFSETS = np.linspace(-_STEP, _STEP, 41)  # refined around the coarse peak
 
 
 def _complex_weights(phi: float, omegas: np.ndarray) -> np.ndarray:
@@ -301,6 +304,19 @@ def _complex_weights(phi: float, omegas: np.ndarray) -> np.ndarray:
     tau = (ks - phi)[:, None] + 0.5 * _GAUSS_NODES[None, :]  # (k, node)
     integrand = np.sinc(tau)[None, :, :] * np.exp(-1j * omegas[:, None, None] * tau[None, :, :])
     return 0.5 * np.einsum("okn,n->ok", integrand, _GAUSS_WEIGHTS)
+
+
+@functools.cache
+def _coarse_weights(phi: float) -> np.ndarray:
+    """_complex_weights on FREQ_GRID; phi always comes from PHASE_GRID, so 21 of these."""
+    return _complex_weights(phi, FREQ_GRID)
+
+
+@functools.cache
+def _rotations(length: int) -> tuple[np.ndarray, np.ndarray]:
+    """exp(-j omega n) for samples n = -1 .. length - 2: on FREQ_GRID, and on FINE_OFFSETS."""
+    n = np.arange(-1, length - 1)
+    return np.exp(-1j * np.outer(n, FREQ_GRID)), np.exp(-1j * np.outer(n, FINE_OFFSETS))
 
 
 def _occupancy_matrix(raw: int, nbits: int, span: range) -> np.ndarray:
@@ -327,22 +343,32 @@ def estimate_carrier(
     """
     span = range(-1, PREAMBLE_SAMPLES + 2 * nbits)
     z = samples[j - 1 : j + PREAMBLE_SAMPLES + 2 * nbits]
-    n = np.arange(-1, PREAMBLE_SAMPLES + 2 * nbits)
     occupancy = _occupancy_matrix(raw, nbits, span)
 
-    def best_on(grid: np.ndarray) -> tuple[float, float]:
-        shapes = occupancy @ _complex_weights(phi, grid).T  # (n, omega)
-        derotated = z[:, None] * np.exp(-1j * np.outer(n, grid))  # (n, omega)
-        matched = np.sum(derotated * np.conj(shapes), axis=0)
-        energy = np.sum(np.abs(shapes) ** 2, axis=0)
+    gram = occupancy.T @ occupancy  # (k, k)
+
+    def best_on(grid: np.ndarray, weights: np.ndarray, rotations: np.ndarray) -> tuple[float, int]:
+        # The predicted shape is occupancy @ weights.T, (n, omega). Rather than
+        # build it, sum over n first: matched = sum_k conj(W) * (occupancy.T @
+        # (z * rotations)), energy = W^H (occupancy.T @ occupancy) W. Same result,
+        # a fraction of the arithmetic.
+        per_slot = occupancy.T @ (z[:, None] * rotations)  # (k, omega)
+        matched = np.sum(np.conj(weights.T) * per_slot, axis=0)
+        energy = np.einsum("ok,kl,ol->o", np.conj(weights), gram, weights).real
         best = int(np.argmax(np.abs(matched) ** 2 / energy))
-        return float(np.angle(matched[best])), float(grid[best])
+        return float(np.angle(matched[best])), best
 
     # Coarse, then fine: a frequency error accumulates over the message, so
-    # theta0 at its start needs omega to better than the coarse step.
-    _, coarse = best_on(FREQ_GRID)
-    step = FREQ_GRID[1] - FREQ_GRID[0]
-    return best_on(np.linspace(coarse - step, coarse + step, 41))
+    # theta0 at its start needs omega to better than the coarse step. The
+    # rotations exp(-j omega n) only depend on the message length, so they are
+    # computed once (_rotations); the fine grid's are the coarse column times
+    # a fixed set of small offsets.
+    coarse_rotations, offset_rotations = _rotations(len(span))
+    _, i = best_on(FREQ_GRID, _coarse_weights(phi), coarse_rotations)
+    fine_grid = FREQ_GRID[i] + FINE_OFFSETS
+    fine_rotations = coarse_rotations[:, i : i + 1] * offset_rotations
+    theta0, k = best_on(fine_grid, _complex_weights(phi, fine_grid), fine_rotations)
+    return theta0, float(fine_grid[k])
 
 
 def slice_coherent(
