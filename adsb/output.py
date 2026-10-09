@@ -1,8 +1,21 @@
-"""Output formats: AVR lines and one-line decoded summaries (M4); aircraft.json comes in M5.
+"""Output formats: AVR lines, decoded summaries, aircraft.json and the terminal table.
 
 AVR is the plain "*<hex>;" line dump1090 prints with --raw, one message per line,
 in uppercase hex here (dump1090 prints lowercase).
+
+aircraft.json follows readsb (json_out.c): {"now", "messages", "aircraft": [...]},
+each aircraft with hex (lowercase, "~" for non-ICAO addresses), flight (padded
+to 8), alt_baro, gs (1 decimal), track (2), baro_rate, category, lat and lon (6),
+seen_pos (3), messages, seen (1) and rssi (1). Unknown fields are left out. For
+file input "now" is file time, so replays are deterministic. Files are written
+atomically: a temporary file in the same directory, then os.replace.
 """
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
 
 from adsb.bits import me_bits
 from adsb.decode import EsPayload
@@ -11,6 +24,7 @@ from adsb.decode.position import AirbornePosition
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
 from adsb.message import Message, to_hex
+from adsb.tracker import NON_ICAO, Aircraft, Tracker
 
 # With TC 1-4, the emitter category set is D, C, B or A (readsb's "A3" etc.).
 CATEGORY_SET = {1: "D", 2: "C", 3: "B", 4: "A"}
@@ -61,3 +75,89 @@ def describe(d: Demodulated, payload: EsPayload | None) -> str:
     if m.corrected_bit is not None:
         line += f" (fixed bit {m.corrected_bit})"
     return line
+
+
+def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
+    entry: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
+    if a.callsign is not None:
+        entry["flight"] = a.callsign.ljust(8)
+    if a.alt_baro_ft is not None:
+        entry["alt_baro"] = a.alt_baro_ft
+    if a.gs_kt is not None:
+        entry["gs"] = round(a.gs_kt, 1)
+    if a.track_deg is not None:
+        entry["track"] = round(a.track_deg, 2)
+    if a.baro_rate_fpm is not None:
+        entry["baro_rate"] = a.baro_rate_fpm
+    if a.category is not None:
+        entry["category"] = a.category
+    if a.position is not None:
+        entry["lat"] = round(a.position.lat_deg, 6)
+        entry["lon"] = round(a.position.lon_deg, 6)
+        entry["seen_pos"] = round(now_s - a.position.t_s, 3)
+    entry["messages"] = a.messages
+    entry["seen"] = round(now_s - a.last_seen_s, 1)
+    if a.rssi_dbfs is not None:
+        entry["rssi"] = round(a.rssi_dbfs, 1)
+    return entry
+
+
+def aircraft_json(tracker: Tracker, now_s: float) -> dict[str, Any]:
+    """The tracker's state as readsb's aircraft.json, aircraft in address order."""
+    return {
+        "now": round(now_s, 3),
+        "messages": tracker.messages,
+        "aircraft": [_aircraft_entry(tracker.aircraft[k], now_s) for k in sorted(tracker.aircraft)],
+    }
+
+
+def _json_text(data: dict[str, Any]) -> str:
+    """Compact JSON with one aircraft per line, so diffs of snapshots stay readable."""
+    head = {k: v for k, v in data.items() if k != "aircraft"}
+    lines = [json.dumps(a, separators=(",", ":")) for a in data["aircraft"]]
+    opening = json.dumps(head, separators=(",", ":"))[:-1] + ',"aircraft":['
+    body = ",\n".join(lines) + "\n" if lines else ""
+    return opening + "\n" + body + "]}\n"
+
+
+def write_json_atomic(path: Path | str, data: dict[str, Any], attempts: int = 20) -> None:
+    """Write `data` so readers never see a half-written file.
+
+    The text goes to a temporary file beside `path`, which os.replace then swaps
+    in. On Windows os.replace fails while a reader (say, the web server) has the
+    file open, so it is retried for up to about a second.
+    """
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(_json_text(data), encoding="utf-8", newline="\n")
+    for attempt in range(attempts):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.05)
+
+
+TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON    MSGS  SEEN  RSSI"
+
+
+def render_table(tracker: Tracker, now_s: float) -> str:
+    """A plain-text table of the tracked aircraft, for --interactive."""
+    rows = [TABLE_COLUMNS, "-" * len(TABLE_COLUMNS)]
+    for key in sorted(tracker.aircraft):
+        a = tracker.aircraft[key]
+        address = ("~" if key & NON_ICAO else "") + f"{key & 0xFFFFFF:06X}"
+        alt = "" if a.alt_baro_ft is None else str(a.alt_baro_ft)
+        gs = "" if a.gs_kt is None else f"{a.gs_kt:.0f}"
+        track = "" if a.track_deg is None else f"{a.track_deg:.0f}"
+        lat = "" if a.position is None else f"{a.position.lat_deg:.4f}"
+        lon = "" if a.position is None else f"{a.position.lon_deg:.4f}"
+        rssi = "" if a.rssi_dbfs is None else f"{a.rssi_dbfs:.1f}"
+        seen = f"{now_s - a.last_seen_s:.0f}"
+        rows.append(
+            f"{address:<7} {a.callsign or '':<8} {alt:>6} {gs:>5} {track:>5} "
+            f"{lat:>9} {lon:>10} {a.messages:>6} {seen:>5} {rssi:>5}"
+        )
+    return "\n".join(rows)

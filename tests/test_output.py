@@ -1,11 +1,18 @@
-"""AVR lines and one-line decoded summaries."""
+"""AVR lines, decoded summaries, aircraft.json and the terminal table."""
+
+import json
 
 import pytest
 
 from adsb.decode import decode_extended_squitter
 from adsb.demod import Demodulated
+from adsb.encode import encode_extended_squitter
+from adsb.encode.ident import identification_me
+from adsb.encode.position import airborne_position_me
+from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
-from adsb.output import avr_line, describe
+from adsb.output import aircraft_json, avr_line, describe, render_table, write_json_atomic
+from adsb.tracker import Tracker
 from tests.vectors import DF11_ACQ, IDENT_KLM1023, POS_EVEN, VEL_AIR, VEL_GROUND
 
 
@@ -43,3 +50,126 @@ def test_describe(msg_hex: str, expected: str) -> None:
 def test_describe_flags_a_corrected_bit() -> None:
     d = demodulated(IDENT_KLM1023.msg_hex, corrected_bit=70)
     assert describe(d, decode_extended_squitter(d.message)).endswith("(fixed bit 70)")
+
+
+# --- aircraft.json and the terminal table ------------------------------------
+
+
+def tracked() -> tuple[Tracker, int]:
+    """One aircraft heard by identification, velocity and a position pair."""
+    icao = 0x4840D6
+    tracker = Tracker()
+    messages = [
+        (
+            encode_extended_squitter(icao, identification_me("KLM1023", tc=4, category=3)),
+            1.0,
+            -10.0,
+        ),
+        (
+            encode_extended_squitter(
+                icao, ground_velocity_me(-8, -159, vrate_fpm=-832, vrate_source="BARO")
+            ),
+            1.2,
+            -10.0,
+        ),
+        (
+            encode_extended_squitter(icao, airborne_position_me(52.3, 4.8, 38000, odd=False)),
+            1.4,
+            -10.0,
+        ),
+        (
+            encode_extended_squitter(icao, airborne_position_me(52.3, 4.8, 38000, odd=True)),
+            1.9,
+            -10.0,
+        ),
+    ]
+    for msg, t, rssi in messages:
+        message = check_message(msg, 112, frozenset())
+        d = Demodulated(
+            sample=round(t * 2e6), phase=0.0, t_s=t, message=message, rssi_dbfs=rssi, confidence=1.0
+        )
+        tracker.update(d, decode_extended_squitter(message))
+    return tracker, icao
+
+
+def test_aircraft_json_uses_readsb_fields_and_formats() -> None:
+    tracker, _ = tracked()
+    data = aircraft_json(tracker, now_s=3.25)
+    assert data["now"] == 3.25 and data["messages"] == 4
+    (a,) = data["aircraft"]
+    assert list(a) == [
+        "hex",
+        "flight",
+        "alt_baro",
+        "gs",
+        "track",
+        "baro_rate",
+        "category",
+        "lat",
+        "lon",
+        "seen_pos",
+        "messages",
+        "seen",
+        "rssi",
+    ]
+    assert a["hex"] == "4840d6"
+    assert a["flight"] == "KLM1023 "  # padded to 8, as readsb does
+    assert (a["alt_baro"], a["baro_rate"], a["category"]) == (38000, -832, "A3")
+    assert a["gs"] == 159.2 and a["track"] == 182.88  # 1 and 2 decimals
+    assert a["lat"] == round(a["lat"], 6) and abs(a["lat"] - 52.3) < 1e-4
+    assert (a["seen_pos"], a["seen"], a["messages"], a["rssi"]) == (1.35, 1.4, 4, -10.0)
+
+
+def test_aircraft_json_leaves_out_what_is_unknown() -> None:
+    tracker = Tracker()
+    message = check_message(int(DF11_ACQ.msg_hex, 16), 56, frozenset())
+    tracker.update(Demodulated(2_000_000, 0.0, 1.0, message, -15.0, 1.0), None)
+    (a,) = aircraft_json(tracker, now_s=2.0)["aircraft"]
+    assert a == {"hex": "484fde", "messages": 1, "seen": 1.0, "rssi": -15.0}
+
+
+def test_non_icao_addresses_get_a_tilde() -> None:
+    from adsb.tracker import NON_ICAO, Aircraft
+
+    tracker = Tracker()
+    tracker.aircraft[NON_ICAO | 0xABCDEF] = Aircraft(
+        key=NON_ICAO | 0xABCDEF, last_seen_s=1.0, messages=1
+    )
+    (a,) = aircraft_json(tracker, now_s=1.0)["aircraft"]
+    assert a["hex"] == "~abcdef"
+
+
+def test_json_text_has_one_aircraft_per_line(tmp_path) -> None:
+    tracker, _ = tracked()
+    path = tmp_path / "aircraft.json"
+    write_json_atomic(path, aircraft_json(tracker, now_s=3.0))
+    text = path.read_text(encoding="utf-8")
+    assert json.loads(text) == aircraft_json(tracker, now_s=3.0)
+    assert text.splitlines()[1].startswith('{"hex":"4840d6"')
+    assert list(tmp_path.iterdir()) == [path]  # no temporary file left behind
+
+
+def test_atomic_write_retries_while_a_reader_holds_the_file(tmp_path, monkeypatch) -> None:
+    # On Windows, os.replace fails if another process has the target open.
+    import os
+
+    calls = []
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        calls.append(dst)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    path = tmp_path / "aircraft.json"
+    write_json_atomic(path, {"now": 1.0, "messages": 0, "aircraft": []})
+    assert len(calls) == 3 and json.loads(path.read_text(encoding="utf-8"))["now"] == 1.0
+
+
+def test_table_lists_each_aircraft() -> None:
+    tracker, _ = tracked()
+    lines = render_table(tracker, now_s=3.0).splitlines()
+    assert lines[0].split()[:4] == ["HEX", "FLIGHT", "ALT", "GS"]
+    assert lines[2].split()[:4] == ["4840D6", "KLM1023", "38000", "159"]
