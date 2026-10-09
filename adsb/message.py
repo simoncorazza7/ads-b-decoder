@@ -55,7 +55,7 @@ from collections.abc import Container
 from dataclasses import dataclass
 
 from adsb.bits import MESSAGE_LENGTHS, bits, flip_bit, require_message
-from adsb.crc import locate_single_bit_error, remainder
+from adsb.crc import locate_single_bit_error, remainder_by_table
 
 EXTENDED_SQUITTER_DFS = frozenset({17, 18})
 ALL_CALL_DF = 11
@@ -122,7 +122,7 @@ def check_message(msg: int, nbits: int, known_icaos: Container[int]) -> Message 
         # A DF0 of all zeros has remainder 0, which would claim address 000000.
         return None
 
-    rem = remainder(msg, nbits)
+    rem = remainder_by_table(msg, nbits)  # identical to crc.remainder, and faster
 
     if df in EXTENDED_SQUITTER_DFS:
         return _check_extended_squitter(msg, nbits, df, rem)
