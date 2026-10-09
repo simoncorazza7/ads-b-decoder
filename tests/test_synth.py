@@ -62,9 +62,21 @@ def test_ppm_slots_follow_the_spec(msg_nbits: tuple[int, int]) -> None:
         assert first == bool(bits(msg, nbits, k + 1, k + 1))  # pulse first means 1
 
 
-def test_envelope_is_the_slots_at_20_ms_per_s() -> None:
+def test_envelope_pulses_are_centred_on_their_slots() -> None:
+    # Regression: ten full-weight samples per slot centred each pulse 0.05
+    # output samples early. Each pulse now has half-weight ends.
+    slots = ppm_slots(*KLM)
     env = ppm_envelope(*KLM)
-    assert np.array_equal(env, np.repeat(ppm_slots(*KLM), OVERSAMPLE).astype(float))
+    assert len(env) == OVERSAMPLE * len(slots) + 1
+    assert env.sum() == pytest.approx(OVERSAMPLE * slots.sum())  # area 1 slot per pulse
+    assert set(np.unique(env).tolist()) <= {0.0, 0.5, 1.0}
+    lone = [
+        k for k in range(1, len(slots) - 1) if slots[k] and not slots[k - 1] and not slots[k + 1]
+    ]
+    for k in lone[:10]:
+        window = env[k * OVERSAMPLE : (k + 1) * OVERSAMPLE + 1]
+        centre = np.sum(np.arange(len(window)) * window) / window.sum()
+        assert centre == pytest.approx(OVERSAMPLE / 2)
 
 
 # --- Receiver filter --------------------------------------------------------
@@ -111,18 +123,19 @@ def test_aligned_clean_burst_carries_the_message(msg_nbits: tuple[int, int]) -> 
 
 def test_lone_pulse_sees_the_documented_filter_loss() -> None:
     # The centre sample of an aligned, isolated 0.5 us pulse is the sum of the
-    # 10 taps under it: about 0.87 of the amplitude (-1.2 dB).
+    # taps under it (half weight at the ends): about 0.87 of the amplitude (-1.2 dB).
     taps = lowpass_taps()
-    centre = (len(taps) - 1) // 2
-    assert taps[centre - 5 : centre + 5].sum() == pytest.approx(0.87, abs=0.01)
+    c = (len(taps) - 1) // 2
+    gain = taps[c - 4 : c + 5].sum() + 0.5 * (taps[c - 5] + taps[c + 5])
+    assert gain == pytest.approx(0.87, abs=0.01)
 
 
 def test_preamble_pulse_sees_its_neighbour_too() -> None:
     # The first preamble pulse isn't isolated: the second, 1 us later, adds a
-    # slightly negative filter tail, so its centre sample is about 0.83 A.
+    # slightly negative filter tail, so its centre sample is about 0.85 A.
     n0 = 100
     mag = np.abs(silent_render([tx(KLM, aligned_start(n0), amplitude=50.0)], n0 + 300))
-    assert mag[n0] / 50.0 == pytest.approx(0.83, abs=0.01)
+    assert mag[n0] / 50.0 == pytest.approx(0.85, abs=0.01)
 
 
 def test_carrier_phase_leaves_the_magnitude_alone() -> None:

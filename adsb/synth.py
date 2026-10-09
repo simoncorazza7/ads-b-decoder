@@ -32,7 +32,7 @@ SNR is defined as the pulse amplitude before the receiver filter, squared, over
 the complex noise power per 2 MS/s sample: A = noise_rms * 10**(snr_db / 20).
 The filter costs a little: the centre sample of an aligned, isolated 0.5 us
 pulse reaches about 0.87 A (-1.2 dB). Pulses 1 us apart pull each other down a
-few percent more (the first preamble pulse reaches about 0.83 A), and a
+few percent more (the first preamble pulse reaches about 0.85 A), and a
 frequency offset changes pulse shapes by about 0.2% of A per 10 kHz, because
 it moves the spectrum against the filter's edges.
 """
@@ -81,8 +81,21 @@ def ppm_slots(msg: int, nbits: int) -> np.ndarray:
 
 
 def ppm_envelope(msg: int, nbits: int) -> np.ndarray:
-    """The pulse envelope (0 or 1) at 20 MS/s."""
-    return np.repeat(ppm_slots(msg, nbits), OVERSAMPLE).astype(float)
+    """The pulse envelope at 20 MS/s: OVERSAMPLE * slots + 1 samples.
+
+    Slot k's pulse covers 20 MS/s samples 10k .. 10k + 10, with half weight on
+    both ends: a rectangle sampled by the trapezoidal rule. Its centre is then
+    exactly 10k + 5, the slot's centre. (Ten full-weight samples 10k .. 10k + 9
+    would centre it at 10k + 4.5, putting every message 0.05 output samples
+    early.) Adjacent pulses meet at weight 0.5 + 0.5 = 1.
+    """
+    envelope = np.zeros(len(ppm_slots(msg, nbits)) * OVERSAMPLE + 1)
+    for k in np.flatnonzero(ppm_slots(msg, nbits)).tolist():
+        start = k * OVERSAMPLE
+        envelope[start] += 0.5
+        envelope[start + 1 : start + OVERSAMPLE] += 1.0
+        envelope[start + OVERSAMPLE] += 0.5
+    return envelope
 
 
 def lowpass_taps(
