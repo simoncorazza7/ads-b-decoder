@@ -42,7 +42,7 @@ Planned CLI (keep this list in sync as commands are built):
 ```
 py -3.14 -m venv .venv                              # macOS/Linux: python3 -m venv .venv
 .venv\Scripts\activate                              # macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,fast]"                        # fast = Numba, for the M6 fast path
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
 ruff check .
