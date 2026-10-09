@@ -178,3 +178,56 @@ def _check_all_call(msg: int, nbits: int, rem: int, known_icaos: Container[int])
     return Message(
         fixed, nbits, ALL_CALL_DF, icao=icao, corrected_bit=corrected_bit, confirms_address=False
     )
+
+
+KNOWN_ADDRESS_TTL_S = 60.0
+
+
+class KnownAddresses:
+    """Addresses confirmed by a clean DF17 or a clean DF11 with IID 0.
+
+    Each stays known for 60 s after its latest confirmation, like dump1090's
+    ICAO filter. Times are message times (sample index / 2 MS/s for files), so
+    a replay always gives the same result.
+    """
+
+    def __init__(self, ttl_s: float = KNOWN_ADDRESS_TTL_S) -> None:
+        self.ttl_s = ttl_s
+        self._last_confirmed: dict[int, float] = {}
+
+    def __len__(self) -> int:
+        return len(self._last_confirmed)
+
+    def confirm(self, icao: int, t_s: float) -> None:
+        self._last_confirmed[icao] = t_s
+
+    def at(self, t_s: float) -> Container[int]:
+        """The addresses known at time `t_s`, in the form check_message takes."""
+        return _KnownAt(self, t_s)
+
+    def is_known(self, icao: int, t_s: float) -> bool:
+        last = self._last_confirmed.get(icao)
+        return last is not None and t_s - last <= self.ttl_s
+
+    def prune(self, t_s: float) -> None:
+        """Forget addresses that have expired by `t_s`."""
+        self._last_confirmed = {
+            icao: last for icao, last in self._last_confirmed.items() if t_s - last <= self.ttl_s
+        }
+
+
+@dataclass(frozen=True)
+class _KnownAt:
+    known: KnownAddresses
+    t_s: float
+
+    def __contains__(self, icao: object) -> bool:
+        return isinstance(icao, int) and self.known.is_known(icao, self.t_s)
+
+
+def check_and_learn(msg: int, nbits: int, known: KnownAddresses, t_s: float) -> Message | None:
+    """check_message against the addresses known at `t_s`, then learn from the result."""
+    accepted = check_message(msg, nbits, known.at(t_s))
+    if accepted is not None and accepted.confirms_address:
+        known.confirm(accepted.icao, t_s)
+    return accepted
