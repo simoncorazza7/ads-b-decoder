@@ -25,3 +25,13 @@ def encode_extended_squitter(icao: int, me: int, *, df: int = 17, ca: int = 5) -
         | put_bits(me, 112, 33, 88)
     )
     return body | parity(body, 112)
+
+
+def encode_all_call(icao: int, *, ca: int = 5) -> int:
+    """Return a 56-bit DF11 acquisition squitter: DF, CA, AA and plain parity (IID 0).
+
+    Transponders send these about once a second unprompted. Real replies to an
+    interrogator XOR its ID into the low parity bits; we only ever make IID 0.
+    """
+    body = put_bits(11, 56, 1, 5) | put_bits(ca, 56, 6, 8) | put_bits(icao, 56, 9, 32)
+    return body | parity(body, 56)
