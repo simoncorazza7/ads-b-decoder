@@ -17,6 +17,7 @@ from adsb.tracker import (
     MAX_REJECTIONS,
     NON_ICAO,
     PAIR_WINDOW_S,
+    RECEIVER_REF_MAX_NM,
     Fix,
     Tracker,
     replay,
@@ -277,3 +278,35 @@ def test_replay_expires_silent_aircraft_before_each_snapshot() -> None:
         on_snapshot=lambda now: counts.append(len(tracker.aircraft)),
     )
     assert counts == [1, 0, 0]  # at 1.0 s heard 0.9 s ago; gone by 2.0 s
+
+
+# --- The receiver as a fallback reference ------------------------------------------
+
+
+def test_a_stale_track_resumes_from_one_frame_against_the_receiver() -> None:
+    tracker = Tracker(receiver=HOME)
+    first = fix_pair(tracker, *NEAR, 1.0)
+    moved = (NEAR[0] + 0.05, NEAR[1] + 0.05)
+    t = first.t_s + LOCAL_REF_MAX_AGE_S + 5  # the last fix is too old to decode against
+    fix = feed(tracker, position(*moved, odd=False), t)
+    assert fix is not None and distance_m(*moved, fix.lat_deg, fix.lon_deg) <= 10
+
+
+def test_without_a_receiver_a_stale_track_waits_for_a_pair() -> None:
+    tracker = Tracker()
+    first = fix_pair(tracker, *NEAR, 1.0)
+    assert feed(tracker, position(*NEAR, odd=False), first.t_s + LOCAL_REF_MAX_AGE_S + 5) is None
+
+
+def test_the_receiver_never_gives_a_first_fix() -> None:
+    tracker = Tracker(receiver=HOME)
+    assert feed(tracker, position(*NEAR, odd=False), 1.0) is None
+
+
+def test_the_receiver_is_not_used_for_a_track_far_from_it() -> None:
+    # Local decoding is only valid within half a zone (180 NM) of the reference.
+    tracker = Tracker(receiver=HOME, max_range_nm=300)
+    far = (HOME[0] + RECEIVER_REF_MAX_NM / 60 + 0.2, HOME[1])
+    first = fix_pair(tracker, *far, 1.0)
+    assert first is not None
+    assert feed(tracker, position(*far, odd=False), first.t_s + LOCAL_REF_MAX_AGE_S + 5) is None

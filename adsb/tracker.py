@@ -7,8 +7,13 @@ CLAUDE.md's policy, with the details agreed for M5:
   PAIR_WINDOW_S (10 s) older; the pair is decoded globally, and the newer frame
   decides the reported position (see decode/position.py).
 - With no fresh pair, a frame is decoded locally against the aircraft's last fix,
-  if that fix is at most LOCAL_REF_MAX_AGE_S (30 s) old.
-- The first fix must come from a global decode.
+  if that fix is at most LOCAL_REF_MAX_AGE_S (30 s) old. If it is older, the
+  receiver serves as the reference instead, provided the last fix was within
+  RECEIVER_REF_MAX_NM (150 NM) of it: local decoding is valid within half a
+  latitude zone (180 NM) of the reference, and the 30 NM margin covers how far
+  an aircraft can travel before it expires. So a track whose position messages
+  lapsed resumes from a single frame rather than waiting for a fresh pair.
+- The first fix must come from a global decode (never from the receiver).
 - Every fix must be within max_range_nm of a known receiver. A global decode of
   two frames from different places is wrong by whole CPR zones, at least about
   360 NM, so this often catches it; when it doesn't, the motion check below
@@ -45,6 +50,7 @@ from adsb.demod import Demodulated
 
 PAIR_WINDOW_S = 10.0
 LOCAL_REF_MAX_AGE_S = 30.0
+RECEIVER_REF_MAX_NM = 150.0  # half a latitude zone (180 NM) less a margin for travel
 MAX_SPEED_KT = 1500.0
 MOTION_MARGIN_M = 2000.0
 MAX_REJECTIONS = 3
@@ -181,14 +187,16 @@ class Tracker:
             )
             from_pair = candidate is not None
         last = aircraft.position
-        if candidate is None and last is not None and t_s - last.t_s <= LOCAL_REF_MAX_AGE_S:
-            candidate = cpr_local(
-                pos.lat_cpr,
-                pos.lon_cpr,
-                odd=pos.cpr_odd,
-                ref_lat=last.lat_deg,
-                ref_lon=last.lon_deg,
-            )
+        if candidate is None and last is not None:
+            reference = self._local_reference(last, t_s)
+            if reference is not None:
+                candidate = cpr_local(
+                    pos.lat_cpr,
+                    pos.lon_cpr,
+                    odd=pos.cpr_odd,
+                    ref_lat=reference[0],
+                    ref_lon=reference[1],
+                )
         if candidate is None:
             return None
 
@@ -204,6 +212,17 @@ class Tracker:
 
         aircraft.position, aircraft.rejections = fix, 0
         return fix
+
+    def _local_reference(self, last: Fix, t_s: float) -> tuple[float, float] | None:
+        """What to decode a lone frame against: the last fix if it is recent,
+        otherwise the receiver if the last fix was close enough to it."""
+        if t_s - last.t_s <= LOCAL_REF_MAX_AGE_S:
+            return last.lat_deg, last.lon_deg
+        if self.receiver is not None and great_circle_m(
+            *self.receiver, last.lat_deg, last.lon_deg
+        ) <= (RECEIVER_REF_MAX_NM * METERS_PER_NM):
+            return self.receiver
+        return None
 
     def _in_range(self, fix: Fix) -> bool:
         if self.receiver is None:

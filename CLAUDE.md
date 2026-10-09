@@ -213,6 +213,8 @@ Position policy:
   - Chosen in M5 (adsb/tracker.py): at most 1,500 kt x elapsed + 2 km from the previous fix (pyModeS's
     numbers); pairs within 10 s decode globally, otherwise local against a fix at most 30 s old; three
     rejections in a row reset the track; fixes beyond `max_range_nm` of a known receiver are refused.
+  - A track whose last fix is older than 30 s resumes from one frame decoded against the receiver,
+    if that fix was within 150 NM of it. The receiver never gives a first fix.
 
 **Velocity (TC 19).** The subtype is in ME 6–8.
 
