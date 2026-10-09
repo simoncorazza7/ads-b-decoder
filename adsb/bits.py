@@ -14,7 +14,8 @@ ME_OFFSET = 32
 ME_LENGTH = 56
 
 
-def _check_message(msg: int, nbits: int) -> None:
+def require_message(msg: int, nbits: int) -> None:
+    """Raise ValueError unless `msg` is a valid 56- or 112-bit message int."""
     if nbits not in MESSAGE_LENGTHS:
         raise ValueError(f"message length must be 56 or 112 bits, not {nbits}")
     if not 0 <= msg < 1 << nbits:
@@ -23,7 +24,7 @@ def _check_message(msg: int, nbits: int) -> None:
 
 def bits(msg: int, nbits: int, start: int, end: int) -> int:
     """Return bits `start`..`end` (1-indexed, inclusive) of an `nbits`-bit message."""
-    _check_message(msg, nbits)
+    require_message(msg, nbits)
     if not 1 <= start <= end <= nbits:
         raise ValueError(f"bit range {start}-{end} is outside 1-{nbits}")
     width = end - start + 1
@@ -39,7 +40,7 @@ def me_bits(msg: int, start: int, end: int) -> int:
 
 def flip_bit(msg: int, nbits: int, pos: int) -> int:
     """Return the message with bit `pos` (1-indexed) inverted."""
-    _check_message(msg, nbits)
+    require_message(msg, nbits)
     if not 1 <= pos <= nbits:
         raise ValueError(f"bit {pos} is outside 1-{nbits}")
     return msg ^ (1 << (nbits - pos))
