@@ -6,6 +6,7 @@ vector to match; stop and work out which side is wrong (CLAUDE.md, rule 3).
 
 import pyModeS
 import pytest
+from pyModeS import util
 
 from tests.vectors import (
     ALL_VECTORS,
@@ -13,6 +14,7 @@ from tests.vectors import (
     FIX_EVEN_NEWER,
     FIX_LOCAL_EVEN,
     FIX_ODD_NEWER,
+    FRAMING_VECTORS,
     IDENT_KLM1023,
     LATLON_TOL_DEG,
     LOCAL_REF_DEG,
@@ -22,6 +24,7 @@ from tests.vectors import (
     VEL_AIR,
     VEL_GROUND,
     CprFix,
+    FramingVector,
     PositionVector,
     Vector,
 )
@@ -90,3 +93,10 @@ def test_air_velocity() -> None:
     assert d["airspeed_type"] == VEL_AIR.airspeed_type
     assert d["vertical_rate"] == VEL_AIR.vrate_fpm
     assert d["vr_source"] == VEL_AIR.vrate_source
+
+
+@pytest.mark.parametrize("vec", FRAMING_VECTORS, ids=lambda v: v.msg_hex)
+def test_framing_vector(vec: FramingVector) -> None:
+    assert util.df(vec.msg_hex) == vec.df
+    assert util.icao(vec.msg_hex) == vec.icao
+    assert util.crc(vec.msg_hex) == vec.remainder

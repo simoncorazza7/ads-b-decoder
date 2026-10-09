@@ -140,3 +140,35 @@ Vector = IdentVector | PositionVector | GroundVelocityVector | AirVelocityVector
 
 # Every vector message. All are DF17 with CRC remainder 0.
 ALL_VECTORS: tuple[Vector, ...] = (IDENT_KLM1023, POS_EVEN, POS_ODD, VEL_GROUND, VEL_AIR)
+
+
+# --- Added in M1 for the per-DF CRC policy ---------------------------------
+# These are not from CLAUDE.md's table. test_referee.py checks each one's DF,
+# address and remainder against pyModeS.util.
+
+
+@dataclass(frozen=True)
+class FramingVector:
+    """A message's DF, address and CRC remainder."""
+
+    msg_hex: str
+    df: int
+    icao: str  # the AA field, or for address/parity DFs the address in the remainder
+    remainder: int
+
+
+# DF11 all-call reply whose parity carries interrogator ID 0x16 in its low 7 bits.
+DF11_IID = FramingVector("5D484FDEA248F5", df=11, icao="484FDE", remainder=0x16)
+
+# The same reply with IID 0 (an acquisition squitter). Parity built with
+# adsb.crc.parity(); it differs from DF11_IID only by 0x16 in the PI field.
+DF11_ACQ = FramingVector("5D484FDEA248E3", df=11, icao="484FDE", remainder=0)
+
+# KLM1023's identification ME sent as DF18 (CF 0). Parity built with adsb.crc.parity().
+DF18_KLM = FramingVector("904840D6202CC371C32CE02A6C6D", df=18, icao="4840D6", remainder=0)
+
+# Address/parity replies: the remainder is the aircraft's address.
+DF0_AP = FramingVector("02E197B00179C3", df=0, icao="4B18FE", remainder=0x4B18FE)
+DF20_AP = FramingVector("A0001838CA3E51F0A8000047A36A", df=20, icao="EF614D", remainder=0xEF614D)
+
+FRAMING_VECTORS: tuple[FramingVector, ...] = (DF11_IID, DF11_ACQ, DF18_KLM, DF0_AP, DF20_AP)
