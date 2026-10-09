@@ -320,16 +320,21 @@ Build:
 - RSSI in dBFS
 - AVR output (`*<hex>;`)
 
-Golden list: run dump1090-fa once, under WSL or on any Linux box, to produce the expected output. Its DF11 and known-address rules are the ones our CRC policy copies. Pass `--fix --no-fix-df` to match the rest of our policy: by default dump1090-fa does no CRC fixing at all, and with `--fix` alone it also corrects DF bits, which we never do.
+Golden list: run antirez's dump1090 once, under WSL or on any Linux box, to produce the expected output. Use antirez's, not dump1090-fa or readsb: those two only demodulate 2.4 MS/s (dump1090-fa hard-codes `sample_rate = 2400000`), while `modes1.bin` and our synthetic files are 2.0 MS/s. antirez's default single-bit fixing matches our policy closely: DF11/17/18 only, never the first 5 bits of a long message, and a 60 s known-address cache for DF11 and address/parity replies.
 
 ```
-./dump1090 --ifile data/modes1.bin --raw --fix --no-fix-df > tests/golden/modes1_dump1090.txt
+./dump1090 --ifile data/modes1.bin --raw > tests/golden/modes1_dump1090.txt
 ```
+
+Expected differences, to note rather than chase:
+- **DF11 with a nonzero IID.** When the IID is a power of two (1, 2, 4 … 64), antirez "fixes" a parity bit to make it valid and prints the altered hex. Other IIDs below 80 it accepts unchanged for known addresses. We accept the original message, for known addresses only.
+- **DF18.** antirez lets DF18 confirm addresses; we don't.
+- **Output format.** It prints hex in lowercase; compare case-insensitively.
 
 Done when:
 - [ ] We recover at least 95% of the golden CRC-valid messages, and each miss is investigated in `docs/`.
 - [ ] 100% of our output passes CRC.
-- [ ] We decode at least 99% of messages in high-SNR synthetic files.
+- [ ] We decode at least 99% of messages in high-SNR synthetic files. "High SNR" means 20 dB (as defined in `adsb/synth.py`), measured on messages that don't overlap another one: 2,000 given messages with random timing, phase and frequency offset, plus the non-overlapping messages of a 20-aircraft scenario. Report the decode rate of overlapping messages separately.
 - [ ] A decode-rate-vs-SNR plot is saved in `docs/`.
 
 ### M5 Tracker and outputs
