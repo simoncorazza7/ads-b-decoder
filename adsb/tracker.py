@@ -86,6 +86,7 @@ MAX_ROLL_FOR_WIND_DEG = 2.0
 MIN_MACH_FOR_TEMPERATURE = 0.4
 NAV_MODE_ORDER = ("autopilot", "vnav", "althold", "approach", "lnav", "tcas")
 Declination = Callable[[float, float], float]  # (lat, lon) -> degrees east of true north
+FixHandler = Callable[["Aircraft", "Fix"], None]
 
 
 def great_circle_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -170,10 +171,13 @@ class Tracker:
         max_range_nm: float = 300.0,
         expiry_s: float = 60.0,
         declination: Declination | None = None,
+        on_fix: FixHandler | None = None,
     ) -> None:
         """`declination` turns BDS 6,0's magnetic heading into a true one; without
-        it there is temperature but no wind."""
+        it there is temperature but no wind. `on_fix` is called with each position
+        the tracker accepts (coverage.py's range outline counts them)."""
         self.declination = declination
+        self.on_fix = on_fix
         self.receiver = receiver
         self.max_range_nm = max_range_nm
         self.expiry_s = expiry_s
@@ -210,7 +214,10 @@ class Tracker:
         elif isinstance(payload, AirbornePosition):
             if payload.alt_baro_ft is not None:
                 aircraft.alt_baro_ft = payload.alt_baro_ft
-            return self._position(aircraft, payload, d.t_s)
+            fix = self._position(aircraft, payload, d.t_s)
+            if fix is not None and self.on_fix is not None:
+                self.on_fix(aircraft, fix)
+            return fix
         elif isinstance(payload, ReplyAltitude | Identity):
             self._reply(aircraft, payload)
         elif isinstance(payload, CommB):

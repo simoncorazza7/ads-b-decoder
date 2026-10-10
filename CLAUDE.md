@@ -60,6 +60,7 @@ python docs/m5_evidence.py                          # M5 evidence: scenario end 
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
 python docs/dump1090_evidence.py                    # M3/M4 evidence against dump1090 (it says what to run in WSL)
 python docs/m8_soak.py                              # M8 soak: an hour of signal through `run --stdin` (~10 min on mains)
+python docs/range_plot.py                           # polar range plot: synthetic demo, or --from public/data/range.json
 ```
 
 ## Layout
@@ -80,6 +81,7 @@ adsb/
   encode/         encoders for the same message types
   meteo.py        wind and temperature from Comm-B speeds and heading
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF
+  coverage.py     range outline: the farthest position heard in each 5-degree sector
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
   serve.py        static web server for public/ (`python -m adsb serve`)
@@ -424,7 +426,9 @@ Done when:
    temperature and wind, `adsb/meteo.py`, combining a 5,0 and a 6,0 within 2 s, wind only at bank
    <= 2 deg; declination from NOAA's World Magnetic Model 2025, `adsb/geomag.py`, which matches all
    100 of NOAA's test values.)
-5. A polar range plot by bearing.
+5. A polar range plot by bearing. (Done 2026-10-10: `adsb/coverage.py` keeps the farthest accepted fix per
+   5-degree sector; `run --json` writes range.json, reloaded across runs for the same receiver; the map
+   draws the outline; `docs/range_plot.py` draws the polar chart.)
 6. SBS-1 (port 30003) output.
 7. Pointing the LED flight display at our `aircraft.json`.
 

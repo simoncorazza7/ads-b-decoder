@@ -461,3 +461,51 @@ def test_run_works_out_the_wind(tmp_path: Path) -> None:
     assert abs(a["ws"] - 50) <= 4 and abs(a["wd"] - 270) <= 5
     assert abs(a["true_heading"] - TRUE_HEADING) <= 0.2
     assert abs(a["oat"] - -50) <= 3
+
+
+# --- the range outline (stretch goal 5) ----------------------------------------------
+
+
+def saved_outline(receiver: list[float], far_bearing: int) -> dict:
+    """A range.json with one far point, 250 NM out in the sector at far_bearing."""
+    return {
+        "receiver": receiver,
+        "sector_deg": 5,
+        "sectors": [
+            {"bearing": far_bearing, "range_nm": 250.0, "lat": 48.0, "lon": 4.0, "time": 1.0}
+        ],
+    }
+
+
+def test_run_writes_the_range_outline(tmp_path: Path) -> None:
+    out_dir = tmp_path / "data"
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
+    assert run_cli(*args, "--receiver", RECEIVER).returncode == 0
+    outline = json.loads((out_dir / "range.json").read_text(encoding="utf-8"))
+    assert outline["receiver"] == [52.0, 4.5]
+    (sector,) = outline["sectors"]  # the aircraft, at 52.3 N 4.8 E
+    assert sector["bearing"] == 30 and 20 < sector["range_nm"] < 22
+    assert sector["alt_baro"] == 38_000
+
+
+def test_run_without_a_receiver_writes_no_outline(tmp_path: Path) -> None:
+    out_dir, work = tmp_path / "data", tmp_path / "elsewhere"
+    work.mkdir()
+    path = one_aircraft_file(tmp_path)
+    result = run_cli("run", "--ifile", str(path), "--json", str(out_dir), cwd=work)
+    assert result.returncode == 0, result.stderr
+    assert not (out_dir / "range.json").exists()
+    assert "range" in result.stderr
+
+
+@pytest.mark.parametrize(("receiver", "kept"), [([52.0, 4.5], True), ([40.0, -3.0], False)])
+def test_run_builds_on_a_saved_outline(tmp_path: Path, receiver: list[float], kept: bool) -> None:
+    out_dir = tmp_path / "data"
+    out_dir.mkdir()
+    saved = saved_outline(receiver, 180)
+    (out_dir / "range.json").write_text(json.dumps(saved), encoding="utf-8")
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
+    assert run_cli(*args, "--receiver", RECEIVER).returncode == 0
+    outline = json.loads((out_dir / "range.json").read_text(encoding="utf-8"))
+    bearings = [s["bearing"] for s in outline["sectors"]]
+    assert bearings == ([30, 180] if kept else [30])  # another receiver's outline: afresh

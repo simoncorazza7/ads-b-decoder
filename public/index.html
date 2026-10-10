@@ -71,6 +71,12 @@ const state = {
   viewSet: false,       // the map has been centred once; after that the user moves it
   lastNow: null,
   planes: new Map(),    // hex -> {marker, trail, points, data}
+  ticks: 0,
+  // The receiver's coverage from data/range.json: the farthest position heard in each
+  // 5-degree sector of bearing, joined up (adsb/coverage.py). Redrawn every 10 s.
+  outline: L.polygon([], {
+    color: "#0f766e", weight: 1, fillColor: "#14b8a6", fillOpacity: 0.12, interactive: false,
+  }),
 };
 window.adsbMap = { map, state };  // for the browser console, and docs/m7_evidence.md's check
 
@@ -245,8 +251,21 @@ function update(data) {
   setStatus(`${placed.length} on the map, ${data.aircraft.length} heard · ${data.messages} messages · ${when}`);
 }
 
+async function loadOutline() {
+  let outline;
+  try {
+    outline = await fetchJson("data/range.json");
+  } catch {
+    return;  // none yet, or no receiver location to measure from
+  }
+  const points = outline.sectors.map((s) => [s.lat, s.lon]);
+  state.outline.setLatLngs(points.length >= 3 ? points : []);
+  if (!map.hasLayer(state.outline)) state.outline.addTo(map).bringToBack();
+}
+
 async function tick() {
   if (!state.receiverLoaded) state.receiverLoaded = await loadReceiver();
+  if (state.ticks++ % 10 === 0) await loadOutline();
   try {
     update(await fetchJson("data/aircraft.json"));
   } catch (error) {

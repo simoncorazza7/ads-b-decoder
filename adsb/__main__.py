@@ -12,6 +12,7 @@ then open http://127.0.0.1:8080/.
 """
 
 import argparse
+import json
 import sys
 import time
 from collections import Counter
@@ -23,6 +24,7 @@ import numpy as np
 
 from adsb import demod
 from adsb.config import load_config
+from adsb.coverage import RangeOutline
 from adsb.decode import decode_message
 from adsb.geomag import WorldMagneticModel, decimal_year
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
@@ -178,20 +180,32 @@ def _run(args: argparse.Namespace) -> int:
     monitor: LiveMonitor | None = None
     last_s = 0.0
 
+    def epoch_s() -> float:
+        """Wall-clock time of sample 0 for live input (0 for a file: file time)."""
+        if wall is None:
+            return 0.0
+        return wall.epoch_s if wall.epoch_s is not None else time.time()  # no data yet
+
+    # The range outline (coverage.py): the farthest position heard in each direction.
+    outline = _range_outline(args.json, receiver) if args.json else None
+    if outline is not None:
+        tracker.on_fix = lambda a, fix: outline.add(
+            fix.lat_deg, fix.lon_deg, a.alt_baro_ft, epoch_s() + fix.t_s
+        )
+
     def on_snapshot(now_s: float) -> None:
         nonlocal monitor, last_s
         last_s = now_s
         if pacer:
             pacer.wait_until(now_s)
-        epoch_s = 0.0
-        if wall:
-            epoch_s = wall.epoch_s if wall.epoch_s is not None else time.time()  # no data yet
         if args.json:
-            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s))
+            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
+        if outline is not None:
+            write_json_atomic(args.json / "range.json", outline.to_json())
         if args.interactive:
             print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
         if wall:
-            monitor = monitor or LiveMonitor(epoch_s)
+            monitor = monitor or LiveMonitor(epoch_s())
             for line in monitor.lines(tracker, now_s):
                 print(line, file=sys.stderr, flush=True)
 
@@ -209,6 +223,26 @@ def _run(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _range_outline(json_dir: Path, receiver: tuple[float, float] | None) -> RangeOutline | None:
+    """The outline to build on: the saved range.json if it was made for this receiver,
+    otherwise a fresh one. None, with a note, if the receiver's location isn't known."""
+    if receiver is None:
+        print(
+            "adsb run: no receiver location (--receiver or config.local.toml), so no range.json",
+            file=sys.stderr,
+        )
+        return None
+    path = json_dir / "range.json"
+    if path.is_file():
+        try:
+            saved = RangeOutline.from_json(json.loads(path.read_text(encoding="utf-8")), receiver)
+        except json.JSONDecodeError:
+            saved = None
+        if saved is not None:
+            return saved
+    return RangeOutline(receiver)
 
 
 def _declination() -> Declination:

@@ -32,6 +32,7 @@ def test_page_reads_what_run_writes() -> None:
     text = page()
     assert "data/aircraft.json" in text
     assert "data/receiver.json" in text
+    assert "data/range.json" in text  # the coverage outline (stretch goal 5)
 
 
 def test_page_uses_readsb_field_names() -> None:
