@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from adsb.bits import bits
 from adsb.decode import decode_message
 from adsb.decode.altitude import decode_ac12
+from adsb.decode.commb import CommB
 from adsb.decode.ident import Identification
 from adsb.decode.surveillance import (
     ALTITUDE_DFS,
@@ -35,6 +36,12 @@ def referee(df: int, code: int) -> object:
     """pyModeS's altitude (DF4) or squawk (DF5) for a reply carrying `code`."""
     decoded = pyModeS.decode(to_hex(encode_reply(df, ICAO, code), 56))
     return decoded["altitude"] if df == 4 else decoded["squawk"]
+
+
+def reply_part(payload: object) -> object:
+    """A DF20/21's altitude or identity: decode_message wraps them in a CommB,
+    with the Comm-B payload that stretch goal 4 reads."""
+    return payload.reply if isinstance(payload, CommB) else payload
 
 
 # --- The 13-bit altitude code (DF0, 4, 16, 20) ----------------------------------------
@@ -125,7 +132,7 @@ def test_a_reply_carries_its_address_in_the_parity(df: int) -> None:
 def test_vectors_decode_as_pymodes_does(vec) -> None:
     msg, nbits = from_hex(vec.msg_hex)
     message = check_message(msg, nbits, frozenset({int(vec.icao, 16)}))
-    payload = decode_message(message)
+    payload = reply_part(decode_message(message))
     assert isinstance(payload, ReplyAltitude)
     assert payload.alt_baro_ft == pyModeS.decode(vec.msg_hex)["altitude"]
     assert payload.alt_baro_ft is not None
@@ -133,7 +140,7 @@ def test_vectors_decode_as_pymodes_does(vec) -> None:
 
 def test_decode_message_covers_extended_squitter_and_replies() -> None:
     def payload(msg: int, nbits: int):
-        return decode_message(check_message(msg, nbits, frozenset({ICAO})))
+        return reply_part(decode_message(check_message(msg, nbits, frozenset({ICAO}))))
 
     assert isinstance(payload(*from_hex(IDENT_KLM1023.msg_hex)), Identification)
     assert payload(*from_hex(DF11_ACQ.msg_hex)) is None
@@ -151,7 +158,7 @@ def test_replies_in_modes1_bin_agree_with_pymodes() -> None:
         if m.df not in ALTITUDE_DFS | IDENTITY_DFS:
             continue
         theirs = pyModeS.decode(to_hex(m.raw, m.nbits))
-        payload = decode_message(m)
+        payload = reply_part(decode_message(m))
         if m.df in ALTITUDE_DFS:
             assert payload == ReplyAltitude(theirs["altitude"])
         else:

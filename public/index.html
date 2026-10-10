@@ -129,6 +129,15 @@ function labelText(a) {
   return lines.join("\n");
 }
 
+function airspeeds(a) {
+  // Comm-B's indicated and true airspeed and Mach, whichever are known.
+  const parts = [];
+  if (Number.isFinite(a.ias)) parts.push(`IAS ${a.ias} kt`);
+  if (Number.isFinite(a.tas)) parts.push(`TAS ${a.tas} kt`);
+  if (Number.isFinite(a.mach)) parts.push(`M ${a.mach.toFixed(3)}`);
+  return parts.join(", ") || "-";
+}
+
 function selectedAltitude(a) {
   if (Number.isFinite(a.nav_altitude_mcp)) return `${a.nav_altitude_mcp} ft (MCP/FCU)`;
   if (Number.isFinite(a.nav_altitude_fms)) return `${a.nav_altitude_fms} ft (FMS)`;
@@ -145,6 +154,9 @@ function detailsTable(a) {
     ["Ground speed", Number.isFinite(a.gs) ? `${a.gs} kt` : "-"],
     ["Track", Number.isFinite(a.track) ? `${a.track}°` : "-"],
     ["Vertical rate", Number.isFinite(a.baro_rate) ? `${a.baro_rate} ft/min` : "-"],
+    ["Airspeed", airspeeds(a)],
+    ["Wind", Number.isFinite(a.ws) ? `${a.wd}° at ${a.ws} kt` : "-"],
+    ["Outside air", Number.isFinite(a.oat) ? `${a.oat} °C (TAT ${a.tat} °C)` : "-"],
     ["Selected altitude", selectedAltitude(a)],
     ["Selected heading", Number.isFinite(a.nav_heading) ? `${a.nav_heading}°` : "-"],
     ["QNH", Number.isFinite(a.nav_qnh) ? `${a.nav_qnh} hPa` : "-"],

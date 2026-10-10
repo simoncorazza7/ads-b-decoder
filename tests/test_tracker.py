@@ -5,10 +5,17 @@ import math
 import pytest
 
 from adsb.decode import decode_message
+from adsb.decode.commb import HeadingAndSpeed, TrackAndTurn, VerticalIntention
 from adsb.decode.position import cpr_global, cpr_local
 from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated, Progress
 from adsb.encode import encode_all_call, encode_extended_squitter
+from adsb.encode.commb import (
+    heading_and_speed_mb,
+    identification_mb,
+    track_and_turn_mb,
+    vertical_intention_mb,
+)
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me, cpr_encode
 from adsb.encode.status import aircraft_status_me, operational_status_me, target_state_me
@@ -444,3 +451,91 @@ def test_status_messages_fill_in_emergency_autopilot_and_integrity() -> None:
     assert a.nav_modes == ("autopilot", "althold", "lnav", "tcas")
     # Integrity from the last of TC 29 and TC 31: here TC 31's NACp 10.
     assert (a.version, a.nac_p, a.sil, a.nic_baro) == (2, 10, 3, 1)
+
+
+# --- Comm-B: speeds, heading, wind and temperature (stretch goal 4) -----------------
+
+DECLINATION_DEG = 3.0  # a stand-in for the magnetic model: 3 degrees east everywhere
+# Heading 085 true at 460 kt TAS, with 50 kt of wind from 270 (blowing towards 090),
+# in air at -50 C: what BDS 5,0 and 6,0 would report.
+TRUE_HEADING, TAS, WIND_FROM, WIND_KT, OAT_C = 85.0, 460.0, 270.0, 50.0, -50.0
+EAST = TAS * math.sin(math.radians(TRUE_HEADING)) + WIND_KT
+NORTH = TAS * math.cos(math.radians(TRUE_HEADING))
+GS, TRACK = math.hypot(EAST, NORTH), math.degrees(math.atan2(EAST, NORTH))
+MACH = TAS * 1852 / 3600 / math.sqrt(1.4 * 287.05287 * (OAT_C + 273.15))
+
+
+def comm_b(df: int, mb: int) -> int:
+    code = encode_ac13(35_000) if df == 20 else encode_id13("1000")
+    return encode_reply(df, ICAO, code, mb=mb)
+
+
+def track_report(roll_deg: float = 0.5) -> int:
+    return comm_b(20, track_and_turn_mb(TrackAndTurn(roll_deg, TRACK, round(GS), 0.0, TAS)))
+
+
+def heading_report() -> int:
+    report = HeadingAndSpeed(TRUE_HEADING - DECLINATION_DEG, 280, MACH, 0, 0)
+    return comm_b(21, heading_and_speed_mb(report))
+
+
+def tracked_with_comm_b(gap_s: float = 0.5, roll_deg: float = 0.5) -> Tracker:
+    tracker = Tracker(declination=lambda lat, lon: DECLINATION_DEG)
+    fix_pair(tracker, *NEAR, 1.0)  # a position, which the declination needs
+    feed(tracker, track_report(roll_deg), 2.0)
+    feed(tracker, heading_report(), 2.0 + gap_s)
+    return tracker
+
+
+def test_comm_b_gives_temperature_and_wind() -> None:
+    a = tracked_with_comm_b().aircraft[ICAO]
+    assert (a.tas_kt, a.ias_kt, a.roll_deg) == (460, 280, pytest.approx(0.5, abs=0.2))
+    assert a.mach == pytest.approx(MACH, abs=0.002)
+    assert a.mag_heading_deg == pytest.approx(TRUE_HEADING - DECLINATION_DEG, abs=0.1)
+    assert a.true_heading_deg == pytest.approx(TRUE_HEADING, abs=0.1)
+    # Within what the messages' steps allow: Mach in 0.004s, speeds in 2 kt.
+    assert a.oat_c == pytest.approx(OAT_C, abs=3)
+    assert a.tat_c == pytest.approx((OAT_C + 273.15) * (1 + 0.2 * MACH**2) - 273.15, abs=3)
+    assert a.wind is not None
+    assert a.wind.speed_kt == pytest.approx(WIND_KT, abs=4)
+    assert a.wind.direction_deg == pytest.approx(WIND_FROM, abs=5)
+
+
+def test_no_wind_while_turning() -> None:
+    a = tracked_with_comm_b(roll_deg=10.0).aircraft[ICAO]
+    assert a.wind is None
+    assert a.oat_c is not None  # temperature doesn't need a steady heading
+
+
+def test_reports_too_far_apart_are_not_combined() -> None:
+    a = tracked_with_comm_b(gap_s=3.0).aircraft[ICAO]
+    assert (a.wind, a.oat_c) == (None, None)
+
+
+def test_no_wind_without_a_declination() -> None:
+    tracker = Tracker()  # no magnetic model: magnetic heading can't be made true
+    fix_pair(tracker, *NEAR, 1.0)
+    feed(tracker, track_report(), 2.0)
+    feed(tracker, heading_report(), 2.5)
+    a = tracker.aircraft[ICAO]
+    assert (a.wind, a.true_heading_deg) == (None, None)
+    assert a.oat_c is not None
+
+
+def test_comm_b_callsign_and_selected_altitude() -> None:
+    tracker = Tracker()
+    feed(tracker, comm_b(20, identification_mb("KLM1023")), 1.0)
+    intention = VerticalIntention(36_000, None, 1013.2, True, False, False, "mcp_fcu")
+    feed(tracker, comm_b(20, vertical_intention_mb(intention)), 2.0)
+    a = tracker.aircraft[ICAO]
+    assert (a.callsign, a.alt_baro_ft, a.nav_altitude_mcp_ft) == ("KLM1023", 35_000, 36_000)
+    assert a.nav_qnh_hpa == pytest.approx(1013.2)
+    assert a.nav_modes == ("vnav",)
+
+
+def test_an_ambiguous_report_is_dropped_without_state() -> None:
+    # 300 kt ground speed and 320 kt TAS read as 6,0 too (see test_commb.py).
+    tracker = Tracker()
+    feed(tracker, comm_b(20, track_and_turn_mb(TrackAndTurn(None, None, 300, None, 320))), 1.0)
+    a = tracker.aircraft[ICAO]
+    assert (a.tas_kt, a.mach, a.alt_baro_ft) == (None, None, 35_000)

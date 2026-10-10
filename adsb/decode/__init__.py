@@ -19,10 +19,13 @@ formats as DF17. TIS-B and ADS-R (CF 2-7) are not decoded yet.
 
 `decode_message` is the one to call for any accepted message: extended
 squitters as above, and the replies with address/parity, whose altitude or
-identity code decode/surveillance.py reads.
+identity code decode/surveillance.py reads. A DF20/21 also carries a Comm-B MB
+field; which register that holds depends on the aircraft's state, so it comes
+back undecoded in a CommB, for the tracker to resolve (decode/commb.py).
 """
 
 from adsb.bits import bits, me_bits
+from adsb.decode.commb import CommB
 from adsb.decode.ident import Identification, decode_identification
 from adsb.decode.position import BARO_TCS, GNSS_TCS, AirbornePosition, decode_airborne_position
 from adsb.decode.status import (
@@ -51,7 +54,8 @@ EsPayload = (
     | TargetState
     | OperationalStatus
 )
-Payload = EsPayload | ReplyAltitude | Identity
+Payload = EsPayload | ReplyAltitude | Identity | CommB
+COMM_B_DFS = (20, 21)
 
 
 def decode_extended_squitter(msg: Message) -> EsPayload | None:
@@ -82,4 +86,7 @@ def decode_message(msg: Message) -> Payload | None:
     """Decode what an accepted message carries, or return None if unsupported."""
     if msg.df in (17, 18):
         return decode_extended_squitter(msg)
-    return decode_reply(msg)
+    reply = decode_reply(msg)
+    if msg.df in COMM_B_DFS and reply is not None:
+        return CommB(reply, bits(msg.raw, msg.nbits, 33, 88))
+    return reply

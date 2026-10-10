@@ -10,6 +10,7 @@ from adsb.decode import decode_extended_squitter, decode_message
 from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated
 from adsb.encode import encode_extended_squitter
+from adsb.encode.commb import identification_mb
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
 from adsb.encode.status import aircraft_status_me, operational_status_me, target_state_me
@@ -422,3 +423,35 @@ def test_status_summaries() -> None:
     assert lines[0].endswith("status: emergency general, squawk 7700")
     assert lines[1].endswith("target state: 36000 ft (MCP/FCU), heading 90.0, QNH 1013.6 hPa")
     assert lines[2].endswith("operational status: version 2, NACp 10, SIL 3")
+
+
+# --- Comm-B (stretch goal 4) --------------------------------------------------------
+
+
+def test_aircraft_json_gives_comm_b_fields_in_readsbs_order() -> None:
+    from tests.test_tracker import tracked_with_comm_b
+
+    (entry,) = aircraft_json(tracked_with_comm_b(), 3.0)["aircraft"]
+    keys = list(entry)
+    comm_b = ["ias", "tas", "mach", "wd", "ws", "oat", "tat"]
+    comm_b += ["track_rate", "roll", "mag_heading", "true_heading"]
+    assert keys[: 2 + len(comm_b)] == ["hex", "alt_baro", *comm_b]
+    assert (entry["ias"], entry["tas"]) == (280, 460)
+    assert isinstance(entry["wd"], int) and isinstance(entry["oat"], int)
+    assert abs(entry["ws"] - 50) <= 4 and abs(entry["wd"] - 270) <= 5
+    assert abs(entry["oat"] - -50) <= 3
+    assert entry["mach"] == round(entry["mach"], 3)
+
+
+@pytest.mark.parametrize(
+    ("df", "mb", "expected"),
+    [
+        (20, identification_mb("KLM1023"), "altitude 35000 ft; Comm-B 2,0"),
+        (21, 0, "squawk 1000; Comm-B unknown"),
+    ],
+)
+def test_comm_b_summaries(df: int, mb: int, expected: str) -> None:
+    code = encode_ac13(35_000) if df == 20 else encode_id13("1000")
+    message = check_message(encode_reply(df, ICAO, code, mb=mb), 112, frozenset({ICAO}))
+    d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
+    assert describe(d, decode_message(message)).endswith(f"DF{df} 4840D6 {expected}")

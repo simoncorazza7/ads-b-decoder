@@ -43,12 +43,23 @@ from dataclasses import dataclass, field
 
 from adsb.bits import bits
 from adsb.decode import Payload, decode_message
+from adsb.decode.commb import (
+    CommB,
+    CommBIdentification,
+    HeadingAndSpeed,
+    Known,
+    Register,
+    TrackAndTurn,
+    VerticalIntention,
+    resolve,
+)
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated, Progress
+from adsb.meteo import Wind, air_temperature_c, total_air_temperature_c, wind
 
 PAIR_WINDOW_S = 10.0
 LOCAL_REF_MAX_AGE_S = 30.0
@@ -65,6 +76,16 @@ METERS_PER_S_PER_KT = METERS_PER_NM / 3600
 
 # With TC 1-4 the emitter category set is D, C, B or A, so TC 4 with category 3 is "A3".
 CATEGORY_SET = {1: "D", 2: "C", 3: "B", 4: "A"}
+
+# Comm-B weather (meteo.py). A 5,0 and a 6,0 are combined only if taken this close
+# together; wind only while the aircraft isn't banking, so its heading and track
+# hold still between them; temperature only from Mach 0.4, where Mach's 0.004
+# steps make an error of at most about 2.5 K.
+COMM_B_PAIR_S = 2.0
+MAX_ROLL_FOR_WIND_DEG = 2.0
+MIN_MACH_FOR_TEMPERATURE = 0.4
+NAV_MODE_ORDER = ("autopilot", "vnav", "althold", "approach", "lnav", "tcas")
+Declination = Callable[[float, float], float]  # (lat, lon) -> degrees east of true north
 
 
 def great_circle_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -111,6 +132,19 @@ class Aircraft:
     nac_p: int | None = None  # integrity: the latest of TC 29 and TC 31
     sil: int | None = None
     nic_baro: int | None = None
+    # From Comm-B (BDS 5,0 and 6,0), and what they give together:
+    tas_kt: int | None = None
+    ias_kt: int | None = None
+    mach: float | None = None
+    mag_heading_deg: float | None = None
+    true_heading_deg: float | None = None  # magnetic heading plus the declination
+    roll_deg: float | None = None
+    track_rate_deg_s: float | None = None
+    oat_c: float | None = None
+    tat_c: float | None = None
+    wind: Wind | None = None
+    track_turn: tuple[float, TrackAndTurn] | None = None  # (time, the latest 5,0)
+    heading_speed: tuple[float, HeadingAndSpeed] | None = None  # (time, the latest 6,0)
     gs_kt: float | None = None
     track_deg: float | None = None
     baro_rate_fpm: int | None = None
@@ -135,7 +169,11 @@ class Tracker:
         receiver: tuple[float, float] | None = None,
         max_range_nm: float = 300.0,
         expiry_s: float = 60.0,
+        declination: Declination | None = None,
     ) -> None:
+        """`declination` turns BDS 6,0's magnetic heading into a true one; without
+        it there is temperature but no wind."""
+        self.declination = declination
         self.receiver = receiver
         self.max_range_nm = max_range_nm
         self.expiry_s = expiry_s
@@ -173,11 +211,13 @@ class Tracker:
             if payload.alt_baro_ft is not None:
                 aircraft.alt_baro_ft = payload.alt_baro_ft
             return self._position(aircraft, payload, d.t_s)
-        elif isinstance(payload, ReplyAltitude):
-            if payload.alt_baro_ft is not None:
-                aircraft.alt_baro_ft = payload.alt_baro_ft
-        elif isinstance(payload, Identity):
-            aircraft.squawk = payload.squawk
+        elif isinstance(payload, ReplyAltitude | Identity):
+            self._reply(aircraft, payload)
+        elif isinstance(payload, CommB):
+            self._reply(aircraft, payload.reply)
+            register = resolve(payload.mb, self._known(aircraft))
+            if register is not None:
+                self._comm_b(aircraft, register, d.t_s)
         elif isinstance(payload, AircraftStatus):
             aircraft.emergency = EMERGENCY_NAMES[payload.emergency_state]
             aircraft.squawk = payload.squawk
@@ -189,6 +229,97 @@ class Tracker:
             if payload.nic_baro is not None:
                 aircraft.nic_baro = payload.nic_baro
         return None
+
+    @staticmethod
+    def _reply(aircraft: Aircraft, reply: ReplyAltitude | Identity) -> None:
+        if isinstance(reply, ReplyAltitude):
+            if reply.alt_baro_ft is not None:
+                aircraft.alt_baro_ft = reply.alt_baro_ft
+        else:
+            aircraft.squawk = reply.squawk
+
+    @staticmethod
+    def _known(a: Aircraft) -> Known:
+        """What decode/commb.py may compare a 5,0 or 6,0 reading with."""
+        return Known(
+            gs_kt=a.gs_kt,
+            track_deg=a.track_deg,
+            tas_kt=a.tas_kt,
+            mag_heading_deg=a.mag_heading_deg,
+            ias_kt=a.ias_kt,
+            mach=a.mach,
+        )
+
+    def _comm_b(self, aircraft: Aircraft, register: Register, t_s: float) -> None:
+        if isinstance(register, CommBIdentification):
+            if register.callsign:
+                aircraft.callsign = register.callsign
+        elif isinstance(register, VerticalIntention):
+            if register.selected_alt_mcp_ft is not None:
+                aircraft.nav_altitude_mcp_ft = register.selected_alt_mcp_ft
+            if register.selected_alt_fms_ft is not None:
+                aircraft.nav_altitude_fms_ft = register.selected_alt_fms_ft
+            if register.qnh_hpa is not None:
+                aircraft.nav_qnh_hpa = register.qnh_hpa
+            if register.vnav is not None:  # these three modes; any others stay as they were
+                flags = {"vnav": register.vnav, "althold": register.alt_hold}
+                flags["approach"] = register.approach
+                self._set_modes(aircraft, flags)
+        elif isinstance(register, TrackAndTurn):
+            aircraft.track_turn = (t_s, register)
+            if register.tas_kt is not None:
+                aircraft.tas_kt = register.tas_kt
+            if register.roll_deg is not None:
+                aircraft.roll_deg = register.roll_deg
+            if register.track_rate_deg_s is not None:
+                aircraft.track_rate_deg_s = register.track_rate_deg_s
+        else:
+            aircraft.heading_speed = (t_s, register)
+            if register.ias_kt is not None:
+                aircraft.ias_kt = register.ias_kt
+            if register.mach is not None:
+                aircraft.mach = register.mach
+            if register.mag_heading_deg is not None:
+                aircraft.mag_heading_deg = register.mag_heading_deg
+                if self.declination is not None and aircraft.position is not None:
+                    p = aircraft.position
+                    east = self.declination(p.lat_deg, p.lon_deg)
+                    aircraft.true_heading_deg = (register.mag_heading_deg + east) % 360
+        self._weather(aircraft)
+
+    @staticmethod
+    def _weather(aircraft: Aircraft) -> None:
+        """Temperature and wind from a 5,0 and a 6,0 taken close together (meteo.py)."""
+        if aircraft.track_turn is None or aircraft.heading_speed is None:
+            return
+        (t_track, track), (t_heading, heading) = aircraft.track_turn, aircraft.heading_speed
+        if abs(t_track - t_heading) > COMM_B_PAIR_S:
+            return
+        tas, mach = track.tas_kt, heading.mach
+        if tas and mach is not None and mach >= MIN_MACH_FOR_TEMPERATURE:
+            aircraft.oat_c = air_temperature_c(tas, mach)
+            aircraft.tat_c = total_air_temperature_c(aircraft.oat_c, mach)
+        steady = track.roll_deg is not None and abs(track.roll_deg) <= MAX_ROLL_FOR_WIND_DEG
+        if (
+            steady
+            and tas
+            and track.gs_kt is not None
+            and track.true_track_deg is not None
+            and heading.mag_heading_deg is not None
+            and aircraft.true_heading_deg is not None
+        ):
+            aircraft.wind = wind(track.gs_kt, track.true_track_deg, tas, aircraft.true_heading_deg)
+
+    @staticmethod
+    def _set_modes(aircraft: Aircraft, flags: dict[str, bool | None]) -> None:
+        """Merge some modes' states into the aircraft's engaged modes."""
+        engaged = set(aircraft.nav_modes or ())
+        for name, on in flags.items():
+            if on:
+                engaged.add(name)
+            else:
+                engaged.discard(name)
+        aircraft.nav_modes = tuple(name for name in NAV_MODE_ORDER if name in engaged)
 
     @staticmethod
     def _target_state(aircraft: Aircraft, state: TargetState) -> None:

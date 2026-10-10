@@ -76,8 +76,9 @@ adsb/
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
   bits.py         1-indexed bit-field helpers
   decode/         ident.py, altitude.py, position.py (CPR), velocity.py, status.py (TC 28/29/31),
-                  surveillance.py (DF0/4/5/16/20/21)
+                  surveillance.py (DF0/4/5/16/20/21), commb.py (Comm-B registers and their inference)
   encode/         encoders for the same message types
+  meteo.py        wind and temperature from Comm-B speeds and heading
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
   serve.py        static web server for public/ (`python -m adsb serve`)
@@ -418,6 +419,8 @@ Done when:
    the autopilot's settings and modes (TC 29 subtype 1, DO-260B only: pyModeS misreads version 1's
    subtype 0, so it stays undecoded), version and integrity (TC 31). All go to aircraft.json.)
 4. Comm-B BDS 4,0, 5,0 and 6,0 inference, for wind and temperature from aircraft (see the Riddle).
+   (In progress 2026-10-10: registers 2,0, 4,0, 5,0 and 6,0, their inference as pyModeS's, and
+   temperature are done; wind waits for a magnetic model for the declination, NOAA's WMM.)
 5. A polar range plot by bearing.
 6. SBS-1 (port 30003) output.
 7. Pointing the LED flight display at our `aircraft.json`.

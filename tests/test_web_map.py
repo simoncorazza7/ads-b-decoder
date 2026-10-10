@@ -37,7 +37,9 @@ def test_page_reads_what_run_writes() -> None:
 def test_page_uses_readsb_field_names() -> None:
     text = page()
     fields = ("hex", "flight", "alt_baro", "track", "lat", "lon", "seen_pos", "squawk")
-    for field in (*fields, "emergency", "nav_altitude_mcp", "nav_heading", "nav_qnh", "nav_modes"):
+    status = ("emergency", "nav_altitude_mcp", "nav_heading", "nav_qnh", "nav_modes")
+    comm_b = ("ias", "tas", "mach", "wd", "ws", "oat", "tat")
+    for field in (*fields, *status, *comm_b):
         assert re.search(rf"\.{field}\b", text), field
 
 

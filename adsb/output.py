@@ -7,7 +7,11 @@ aircraft.json follows readsb (json_out.c): {"now", "messages", "aircraft": [...]
 each aircraft with, in readsb's order:
 
 - hex (lowercase, "~" for non-ICAO addresses), flight (padded to 8), alt_baro,
-  gs (1 decimal), track (2), baro_rate;
+  gs (1 decimal);
+- from Comm-B (BDS 5,0 and 6,0): ias, tas, mach (3), and what they give
+  together: wd and ws (the wind, from), oat and tat (in whole degrees C);
+- track (2), then from Comm-B track_rate, roll, mag_heading, true_heading (2);
+- baro_rate;
 - squawk (four octal digits, from DF5/21 replies or TC 28), emergency, category;
 - the autopilot's settings from TC 29: nav_qnh (1), nav_altitude_mcp or
   nav_altitude_fms, nav_heading (1), nav_modes;
@@ -37,6 +41,7 @@ from typing import Any
 
 from adsb.bits import me_bits
 from adsb.decode import Payload
+from adsb.decode.commb import CommB, candidates
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
@@ -84,6 +89,11 @@ def _payload(message: Message, payload: Payload | None) -> str:
         return f"altitude {_value(payload.alt_baro_ft, 'd')} ft"
     if isinstance(payload, Identity):
         return f"squawk {payload.squawk}"
+    if isinstance(payload, CommB):
+        # Which register it is may depend on the aircraft's state, which the
+        # tracker knows; here, just the registers it could be.
+        registers = " or ".join(candidates(payload.mb)) or "unknown"
+        return f"{_payload(message, payload.reply)}; Comm-B {registers}"
     if isinstance(payload, AircraftStatus):
         emergency = EMERGENCY_NAMES[payload.emergency_state]
         return f"status: emergency {emergency}, squawk {payload.squawk}"
@@ -124,8 +134,28 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
         entry["alt_baro"] = a.alt_baro_ft
     if a.gs_kt is not None:
         entry["gs"] = round(a.gs_kt, 1)
+    if a.ias_kt is not None:
+        entry["ias"] = a.ias_kt
+    if a.tas_kt is not None:
+        entry["tas"] = a.tas_kt
+    if a.mach is not None:
+        entry["mach"] = round(a.mach, 3)
+    if a.wind is not None:
+        entry["wd"] = round(a.wind.direction_deg) % 360
+        entry["ws"] = round(a.wind.speed_kt)
+    if a.oat_c is not None and a.tat_c is not None:
+        entry["oat"] = round(a.oat_c)
+        entry["tat"] = round(a.tat_c)
     if a.track_deg is not None:
         entry["track"] = round(a.track_deg, 2)
+    for name, value in (
+        ("track_rate", a.track_rate_deg_s),
+        ("roll", a.roll_deg),
+        ("mag_heading", a.mag_heading_deg),
+        ("true_heading", a.true_heading_deg),
+    ):
+        if value is not None:
+            entry[name] = round(value, 2)
     if a.baro_rate_fpm is not None:
         entry["baro_rate"] = a.baro_rate_fpm
     if a.squawk is not None:

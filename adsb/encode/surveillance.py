@@ -26,15 +26,18 @@ def encode_id13(squawk: str) -> int:
     return code
 
 
-def encode_reply(df: int, icao: int, code: int) -> int:
-    """A DF0, 4, 5, 16, 20 or 21 reply from `icao` carrying `code` in bits 20-32.
+def encode_reply(df: int, icao: int, code: int, *, mb: int = 0) -> int:
+    """A DF0, 4, 5, 16, 20 or 21 reply from `icao` carrying `code` in bits 20-32,
+    and for a long reply the 56-bit payload `mb` in bits 33-88 (Comm-B's MB).
 
-    The other header bits (and a long reply's 56-bit payload) are left 0. The
-    parity field is the CRC XOR the address, so the whole message's remainder
-    is the address, as a transponder sends it.
+    The other header bits are left 0. The parity field is the CRC XOR the
+    address, so the whole message's remainder is the address, as a transponder
+    sends it.
     """
     if not 0 <= code < 1 << CODE_BITS:
         raise ValueError(f"code {code} does not fit in 13 bits")
     nbits = message_length(df)
-    msg = (df << (nbits - 5)) | (code << (nbits - 32))
+    if not 0 <= mb < (1 << 56 if nbits == 112 else 1):
+        raise ValueError(f"a DF{df} reply can't carry the payload {mb:#x}")
+    msg = (df << (nbits - 5)) | (code << (nbits - 32)) | (mb << 24)
     return msg | (parity(msg, nbits) ^ (icao & PI_MASK))
