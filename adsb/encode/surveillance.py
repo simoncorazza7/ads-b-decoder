@@ -26,11 +26,13 @@ def encode_id13(squawk: str) -> int:
     return code
 
 
-def encode_reply(df: int, icao: int, code: int, *, mb: int = 0) -> int:
+def encode_reply(df: int, icao: int, code: int, *, mb: int = 0, fs: int = 0) -> int:
     """A DF0, 4, 5, 16, 20 or 21 reply from `icao` carrying `code` in bits 20-32,
     and for a long reply the 56-bit payload `mb` in bits 33-88 (Comm-B's MB).
 
-    The other header bits are left 0. The parity field is the CRC XOR the
+    `fs` goes in bits 6-8: the flight status of DF4/5/20/21, or for DF0/16 the
+    vertical status (bit 6, 1 = on the ground) and two bits after it. The other
+    header bits are left 0. The parity field is the CRC XOR the
     address, so the whole message's remainder is the address, as a transponder
     sends it.
     """
@@ -39,5 +41,7 @@ def encode_reply(df: int, icao: int, code: int, *, mb: int = 0) -> int:
     nbits = message_length(df)
     if not 0 <= mb < (1 << 56 if nbits == 112 else 1):
         raise ValueError(f"a DF{df} reply can't carry the payload {mb:#x}")
-    msg = (df << (nbits - 5)) | (code << (nbits - 32)) | (mb << 24)
+    if not 0 <= fs < 8:
+        raise ValueError(f"bits 6-8 can't hold {fs}")
+    msg = (df << (nbits - 5)) | (fs << (nbits - 8)) | (code << (nbits - 32)) | (mb << 24)
     return msg | (parity(msg, nbits) ^ (icao & PI_MASK))

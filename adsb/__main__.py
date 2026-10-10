@@ -9,6 +9,9 @@ To watch traffic on the web map, run the two halves side by side:
     python -m adsb run --ifile data/scenario.bin --json public/data --realtime
 
 then open http://127.0.0.1:8080/.
+
+For programs that read BaseStation's SBS-1 stream (Virtual Radar Server, say),
+add --sbs-port 30003 to `run` and point them at 127.0.0.1:30003.
 """
 
 import argparse
@@ -19,13 +22,14 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 
 import numpy as np
 
 from adsb import demod
 from adsb.config import load_config
 from adsb.coverage import RangeOutline
-from adsb.decode import decode_message
+from adsb.decode import Payload, decode_message
 from adsb.geomag import WorldMagneticModel, decimal_year
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
@@ -39,10 +43,11 @@ from adsb.output import (
     render_table,
     write_json_atomic,
 )
+from adsb.sbs import SbsServer, sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
-from adsb.tracker import Declination, Tracker, replay
+from adsb.tracker import Declination, Fix, Tracker, replay
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -153,8 +158,14 @@ def _enable_ansi() -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.sbs == "-" and args.interactive:
+        print("adsb run: --sbs - and --interactive both want standard output", file=sys.stderr)
+        return 2
     chunks = _chunks(args, "run")
     if chunks is None:
+        return 1
+    sbs = _SbsOutput.open(args)
+    if sbs is None:
         return 1
     try:
         config = load_config()
@@ -193,11 +204,22 @@ def _run(args: argparse.Namespace) -> int:
             fix.lat_deg, fix.lon_deg, a.alt_baro_ft, epoch_s() + fix.t_s
         )
 
+    # SBS-1 lines (sbs.py) are stamped as received at the wall-clock time live, or
+    # for a file at the run's start plus the message's time in the file.
+    started_s = time.time()
+
+    def on_message(d: demod.Demodulated, payload: Payload | None, fix: Fix | None) -> None:
+        received_s = (epoch_s() if wall else started_s) + d.t_s
+        line = sbs_line(d, payload, fix, received_s, time.time())
+        if line is not None:
+            sbs.write(line, flush=wall is not None)  # live, each line as it comes
+
     def on_snapshot(now_s: float) -> None:
         nonlocal monitor, last_s
         last_s = now_s
         if pacer:
             pacer.wait_until(now_s)
+        sbs.flush()
         if args.json:
             write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
         if outline is not None:
@@ -213,9 +235,18 @@ def _run(args: argparse.Namespace) -> int:
     source = wall.watch(chunks) if wall else chunks
     events = _demodulator(args, "run")(source, KnownAddresses(), progress=True)
     try:
-        replay(events, tracker, interval_s=interval_s, end_s=end_s, on_snapshot=on_snapshot)
+        replay(
+            events,
+            tracker,
+            interval_s=interval_s,
+            end_s=end_s,
+            on_snapshot=on_snapshot,
+            on_message=on_message if sbs.wanted else None,
+        )
     except KeyboardInterrupt:
         pass  # Ctrl+C ends a live run; the last snapshot is at most a second old
+    finally:
+        sbs.close()
     with_position = sum(a.position is not None for a in tracker.aircraft.values())
     print(
         f"adsb run: {tracker.messages} messages, {len(tracker.aircraft)} aircraft"
@@ -223,6 +254,64 @@ def _run(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+class _SbsOutput:
+    """Where `run` sends SBS-1 lines: a file or standard output (--sbs), the clients
+    of a TCP port (--sbs-port), both or neither."""
+
+    def __init__(self, stream: IO[bytes] | None, server: SbsServer | None) -> None:
+        self.stream, self.server = stream, server
+
+    @classmethod
+    def open(cls, args: argparse.Namespace) -> "_SbsOutput | None":
+        """The outputs asked for, or None (having said why) if one can't be opened."""
+        server = None
+        if args.sbs_port is not None:
+            try:
+                server = SbsServer(args.sbs_host, args.sbs_port)
+            except OSError as error:  # the port is taken, say
+                where = f"{args.sbs_host}:{args.sbs_port}"
+                print(f"adsb run: cannot listen on {where}: {error}", file=sys.stderr)
+                return None
+            host, port = server.address
+            print(f"adsb run: SBS output on {host}:{port}", file=sys.stderr, flush=True)
+        stream = None
+        if args.sbs == "-":
+            stream = sys.stdout.buffer  # bytes, so Windows keeps each CR LF as it is
+        elif args.sbs:
+            try:
+                stream = Path(args.sbs).open("wb")
+            except OSError as error:
+                print(f"adsb run: cannot write {args.sbs}: {error}", file=sys.stderr)
+                if server:
+                    server.close()
+                return None
+        return cls(stream, server)
+
+    @property
+    def wanted(self) -> bool:
+        return self.stream is not None or self.server is not None
+
+    def write(self, line: str, *, flush: bool) -> None:
+        if self.stream:
+            self.stream.write(line.encode("ascii"))
+            if flush:
+                self.stream.flush()
+        if self.server:
+            self.server.send(line)
+
+    def flush(self) -> None:
+        if self.stream:
+            self.stream.flush()
+
+    def close(self) -> None:
+        if self.server:
+            self.server.close()
+        if self.stream is sys.stdout.buffer:
+            self.stream.flush()
+        elif self.stream:
+            self.stream.close()
 
 
 def _range_outline(json_dir: Path, receiver: tuple[float, float] | None) -> RangeOutline | None:
@@ -279,6 +368,22 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         "--realtime",
         action="store_true",
         help="replay at the speed it was recorded, for watching on the web map",
+    )
+    p.add_argument(
+        "--sbs",
+        metavar="FILE",
+        help="write SBS-1 (BaseStation) lines to FILE, or with - to standard output",
+    )
+    p.add_argument(
+        "--sbs-port",
+        type=int,
+        metavar="PORT",
+        help="send SBS-1 lines to every TCP client of PORT (by custom 30003)",
+    )
+    p.add_argument(
+        "--sbs-host",
+        default=DEFAULT_HOST,
+        help=f"address for --sbs-port to listen on (default: {DEFAULT_HOST}, this machine only)",
     )
     _add_reference_flag(p)
     p.set_defaults(handler=_run)

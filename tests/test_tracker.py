@@ -6,7 +6,7 @@ import pytest
 
 from adsb.decode import decode_message
 from adsb.decode.commb import HeadingAndSpeed, TrackAndTurn, VerticalIntention
-from adsb.decode.position import cpr_global, cpr_local
+from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated, Progress
 from adsb.encode import encode_all_call, encode_extended_squitter
@@ -333,6 +333,31 @@ def test_progress_marks_change_no_snapshot() -> None:
         return seen
 
     assert snapshots(events) == snapshots(messages)
+
+
+def test_replay_hands_on_each_message_with_its_payload_and_fix() -> None:
+    # What SBS output needs: every message once, in order, decoded, with the fix it made.
+    tracker = Tracker(expiry_s=60.0)
+    events = [
+        received(encode_all_call(ICAO), 0.2, nbits=56),
+        Progress(0.25),
+        received(position(*NEAR, odd=False), 0.3),
+        received(position(*NEAR, odd=True), 0.8),
+    ]
+    seen: list[tuple[float, type, Fix | None]] = []
+    replay(
+        events,
+        tracker,
+        interval_s=1.0,
+        on_snapshot=lambda now: None,
+        on_message=lambda d, payload, fix: seen.append((d.t_s, type(payload), fix)),
+    )
+    assert [(t, kind, fix is None) for t, kind, fix in seen] == [
+        (0.2, type(None), True),  # an all-call has no payload
+        (0.3, AirbornePosition, True),  # half a pair
+        (0.8, AirbornePosition, False),  # the pair is complete
+    ]
+    assert seen[2][2] == tracker.aircraft[ICAO].position
 
 
 # --- The receiver as a fallback reference ------------------------------------------

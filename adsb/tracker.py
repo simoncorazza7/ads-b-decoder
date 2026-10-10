@@ -87,6 +87,8 @@ MIN_MACH_FOR_TEMPERATURE = 0.4
 NAV_MODE_ORDER = ("autopilot", "vnav", "althold", "approach", "lnav", "tcas")
 Declination = Callable[[float, float], float]  # (lat, lon) -> degrees east of true north
 FixHandler = Callable[["Aircraft", "Fix"], None]
+# A message, what decode_message made of it, and the fix it completed (if any).
+MessageHandler = Callable[[Demodulated, Payload | None, "Fix | None"], None]
 
 
 def great_circle_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -434,6 +436,7 @@ def replay(
     interval_s: float,
     end_s: float | None = None,
     on_snapshot: Callable[[float], None],
+    on_message: MessageHandler | None = None,
 ) -> None:
     """Feed messages to the tracker in time order, taking a snapshot each time
     message time passes a whole interval, and once more at the end.
@@ -450,6 +453,9 @@ def replay(
     already have taken the snapshot) and every message to come is at or after t.
 
     The end is end_s, or without it, the last mark or message.
+
+    on_message, if given, sees each message after the tracker has (SBS output
+    uses it to write one line per message).
     """
     k = 1
     last: float | None = None
@@ -472,7 +478,10 @@ def replay(
         reached = max(reached, event.t_s)
         snapshots_up_to(event.t_s)
         if not isinstance(event, Progress):
-            tracker.update(event, decode_message(event.message))
+            payload = decode_message(event.message)
+            fix = tracker.update(event, payload)
+            if on_message is not None:
+                on_message(event, payload, fix)
     end = reached if end_s is None else end_s
     snapshots_up_to(end)
     if last != end:

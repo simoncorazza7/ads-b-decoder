@@ -2,10 +2,12 @@
 
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -509,3 +511,107 @@ def test_run_builds_on_a_saved_outline(tmp_path: Path, receiver: list[float], ke
     outline = json.loads((out_dir / "range.json").read_text(encoding="utf-8"))
     bearings = [s["bearing"] for s in outline["sectors"]]
     assert bearings == ([30, 180] if kept else [30])  # another receiver's outline: afresh
+
+
+# --- SBS-1 output (stretch goal 6) ---------------------------------------------------
+
+
+def sbs_records(data: bytes) -> list[list[str]]:
+    """The fields of each SBS line, checking that every line ends in CR LF."""
+    assert data.endswith(b"\r\n")
+    return [line.split(",") for line in data.decode("ascii").split("\r\n")[:-1]]
+
+
+def received_s(f: list[str]) -> float:
+    return datetime.strptime(f"{f[6]} {f[7]}", "%Y/%m/%d %H:%M:%S.%f").timestamp()
+
+
+def test_run_help_lists_the_sbs_options() -> None:
+    out = run_cli("run", "--help").stdout
+    for flag in ("--sbs", "--sbs-port", "--sbs-host"):
+        assert flag in out
+
+
+def test_run_writes_sbs_lines_to_a_file(tmp_path: Path) -> None:
+    out = tmp_path / "one.sbs"
+    started = time.time()
+    result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), "--sbs", str(out))
+    assert result.returncode == 0, result.stderr
+    ident, velocity, even, odd = sbs_records(out.read_bytes())
+    for f in (ident, velocity, even, odd):
+        assert len(f) == 22 and (f[0], *f[2:6]) == ("MSG", "1", "1", "4840D6", "1")
+    assert [f[1] for f in (ident, velocity, even, odd)] == ["1", "4", "3", "3"]
+    assert (ident[10], velocity[12], velocity[13], velocity[16]) == (
+        "KLM1023",
+        "159",
+        "183",
+        "-832",
+    )
+    assert (even[11], even[14], even[15]) == ("38000", "", "")  # half a pair: no position yet
+    assert (
+        odd[11] == "38000"
+        and abs(float(odd[14]) - 52.3) < 1e-3
+        and abs(float(odd[15]) - 4.8) < 1e-3
+    )
+    # A file's messages are stamped with the run's start time plus their time in the file.
+    times = [received_s(f) for f in (ident, velocity, even, odd)]
+    assert times == sorted(times) and started - 1 < times[0] and times[-1] < time.time() + 60
+
+
+def test_run_writes_sbs_lines_to_standard_output(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    assert run_cli("run", "--ifile", str(path), "--sbs", str(tmp_path / "one.sbs")).returncode == 0
+    command = [sys.executable, "-m", "adsb", "run", "--ifile", str(path), "--sbs", "-"]
+    result = subprocess.run(command, capture_output=True, timeout=120)  # bytes: keep the CR LF
+    assert result.returncode == 0, result.stderr
+
+    def untimed(data: bytes) -> list[list[str]]:
+        return [f[:6] + f[10:] for f in sbs_records(data)]
+
+    assert untimed(result.stdout) == untimed((tmp_path / "one.sbs").read_bytes())
+
+
+def test_run_wont_mix_sbs_lines_and_the_table_on_standard_output(tmp_path: Path) -> None:
+    path = str(one_aircraft_file(tmp_path))
+    result = run_cli("run", "--ifile", path, "--sbs", "-", "--interactive")
+    assert result.returncode == 2
+    assert "--interactive" in result.stderr
+
+
+def test_run_serves_sbs_lines_on_a_port(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    command = [sys.executable, "-m", "adsb", "run", "--stdin", "--sbs-port", "0"]
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
+    try:
+        # "adsb run: SBS output on 127.0.0.1:PORT", before any input is read
+        match = None
+        while match is None:
+            line = process.stderr.readline().decode()
+            assert line, "no SBS port announced"
+            match = re.search(r"SBS output on 127\.0\.0\.1:(\d+)", line)
+        started = time.time()
+        with socket.create_connection(("127.0.0.1", int(match.group(1))), timeout=30) as client:
+            process.stdin.write(path.read_bytes())
+            process.stdin.close()
+            data = b""
+            while chunk := client.recv(4096):  # until the run ends and closes the connection
+                data += chunk
+        assert process.wait(timeout=60) == 0
+    finally:
+        process.kill()
+        process.stderr.close()
+    records = sbs_records(data)
+    assert [f[1] for f in records] == ["1", "4", "3", "3"]
+    # Live, messages are stamped with the wall clock.
+    assert all(started - 1 < received_s(f) < time.time() + 1 for f in records)
+
+
+def test_run_reports_an_sbs_port_in_use(tmp_path: Path) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = str(taken.getsockname()[1])
+        path = str(one_aircraft_file(tmp_path))
+        result = run_cli("run", "--ifile", path, "--sbs-port", port)
+    assert result.returncode == 1
+    assert "cannot listen" in result.stderr

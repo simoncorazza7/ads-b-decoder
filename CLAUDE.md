@@ -51,6 +51,8 @@ python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
 python -m adsb decode --ifile data/modes1.bin --reference   # the same, via the readable (slow) demod.py
 python -m adsb run --ifile data/modes1.bin --json public/data
 python -m adsb run --ifile data/bench60.bin --json public/data --realtime --receiver 52.0,4.5   # replay for the map
+python -m adsb run --ifile data/modes1.bin --sbs -          # SBS-1 (BaseStation) lines; --sbs FILE to a file
+python -m adsb run --stdin --sbs-port 30003                # SBS-1 to TCP clients (127.0.0.1; --sbs-host to share)
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
@@ -84,6 +86,7 @@ adsb/
   coverage.py     range outline: the farthest position heard in each 5-degree sector
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
+  sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them, and their TCP server
   serve.py        static web server for public/ (`python -m adsb serve`)
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
   scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth
@@ -429,7 +432,9 @@ Done when:
 5. A polar range plot by bearing. (Done 2026-10-10: `adsb/coverage.py` keeps the farthest accepted fix per
    5-degree sector; `run --json` writes range.json, reloaded across runs for the same receiver; the map
    draws the outline; `docs/range_plot.py` draws the polar chart.)
-6. SBS-1 (port 30003) output.
+6. SBS-1 (port 30003) output. (Done 2026-10-10: `adsb/sbs.py`, one line per message in dump1090-fa's
+   format, types 1-8; `run --sbs FILE|-` and `run --sbs-port N`. Received time is the wall clock live,
+   or the run's start plus file time for a file; all times local, as BaseStation's.)
 7. Pointing the LED flight display at our `aircraft.json`.
 
 ## Status
