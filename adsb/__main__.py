@@ -2,6 +2,13 @@
 
 Each subcommand gets its flags in the milestone that builds it, so `--help`
 never advertises options that do nothing yet.
+
+To watch traffic on the web map, run the two halves side by side:
+
+    python -m adsb serve                                           # one terminal
+    python -m adsb run --ifile data/scenario.bin --json public/data --realtime
+
+then open http://127.0.0.1:8080/.
 """
 
 import argparse
@@ -17,21 +24,19 @@ from adsb.config import load_config
 from adsb.decode import decode_extended_squitter
 from adsb.io import SAMPLE_RATE_HZ, Chunk, read_chunks, write_iq_file
 from adsb.message import KnownAddresses, from_hex
-from adsb.output import aircraft_json, avr_line, describe, render_table, write_json_atomic
+from adsb.output import (
+    Pacer,
+    aircraft_json,
+    avr_line,
+    describe,
+    receiver_json,
+    render_table,
+    write_json_atomic,
+)
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
+from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 from adsb.tracker import Tracker, replay
-
-Handler = Callable[[argparse.Namespace], int]
-
-
-def _not_implemented(name: str, milestone: str) -> Handler:
-    def handler(args: argparse.Namespace) -> int:
-        print(f"adsb {name}: not implemented yet ({milestone})", file=sys.stderr)
-        return 1
-
-    return handler
-
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -130,10 +135,14 @@ def _run(args: argparse.Namespace) -> int:
     interval_s = config.json_interval_s if config else 1.0
     if args.json:
         args.json.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(args.json / "receiver.json", receiver_json(receiver, interval_s))
     if args.interactive:
         _enable_ansi()
+    pacer = Pacer() if args.realtime else None
 
     def on_snapshot(now_s: float) -> None:
+        if pacer:
+            pacer.wait_until(now_s)
         if args.json:
             write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s))
         if args.interactive:
@@ -164,6 +173,11 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         type=_lat_lon,
         metavar="LAT,LON",
         help="receiver location for the range check (default: config.local.toml)",
+    )
+    p.add_argument(
+        "--realtime",
+        action="store_true",
+        help="replay at the speed it was recorded, for watching on the web map",
     )
     _add_reference_flag(p)
     p.set_defaults(handler=_run)
@@ -304,6 +318,45 @@ def _add_synth(sub: argparse._SubParsersAction) -> None:
     p.set_defaults(handler=_synth)
 
 
+# --- serve --------------------------------------------------------------------
+
+
+def _serve(args: argparse.Namespace) -> int:
+    if not (args.dir / "index.html").is_file():
+        print(f"adsb serve: no index.html in {args.dir}", file=sys.stderr)
+        return 1
+    try:
+        server = make_server(args.dir, args.host, args.port)
+    except OSError as error:  # the port is taken, say
+        print(f"adsb serve: cannot listen on {args.host}:{args.port}: {error}", file=sys.stderr)
+        return 1
+    host, port = server.server_address[:2]
+    print(f"adsb serve: the map is at http://{host}:{port}/ (Ctrl+C to stop)", file=sys.stderr)
+    sys.stderr.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _add_serve(sub: argparse._SubParsersAction) -> None:
+    text = "Serve the web map (public/index.html) and the JSON that `run --json` writes."
+    p = sub.add_parser("serve", help=text, description=text)
+    p.add_argument(
+        "--dir", type=Path, default=Path("public"), help="directory to serve (default: public)"
+    )
+    p.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"address to listen on (default: {DEFAULT_HOST}, this machine only)",
+    )
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port (default: {DEFAULT_PORT})")
+    p.set_defaults(handler=_serve)
+
+
 # --- Parser -------------------------------------------------------------------
 
 
@@ -317,10 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_decode(sub)
     _add_run(sub)
     _add_synth(sub)
-
-    text = "Serve the web map in public/."
-    p = sub.add_parser("serve", help=text, description=text)
-    p.set_defaults(handler=_not_implemented("serve", "M7"))
+    _add_serve(sub)
 
     return parser
 

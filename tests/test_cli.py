@@ -1,8 +1,10 @@
 """The CLI entry point: `python -m adsb` and its subcommands."""
 
 import json
+import re
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +19,6 @@ from adsb.scenario import read_truth
 from tests.vectors import ALL_VECTORS, DF11_ACQ, DF11_IID, IDENT_KLM1023, POS_EVEN
 
 SUBCOMMANDS = ["decode", "run", "synth", "serve"]
-STUBS = {"serve": "M7"}
 RECEIVER = "52.0,4.5"  # a public test location
 
 
@@ -48,14 +49,6 @@ def test_no_arguments_prints_usage_and_fails() -> None:
 def test_subcommand_help_exits_zero(name: str) -> None:
     result = run_cli(name, "--help")
     assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize(("name", "milestone"), STUBS.items())
-def test_stub_says_which_milestone_builds_it(name: str, milestone: str) -> None:
-    result = run_cli(name)
-    assert result.returncode == 1
-    assert "not implemented" in result.stderr
-    assert milestone in result.stderr
 
 
 # --- synth ------------------------------------------------------------------
@@ -258,7 +251,7 @@ def one_aircraft_file(tmp_path: Path) -> Path:
 
 def test_run_help_lists_its_options() -> None:
     out = run_cli("run", "--help").stdout
-    for flag in ("--ifile", "--json", "--interactive", "--receiver", "--reference"):
+    for flag in ("--ifile", "--json", "--interactive", "--receiver", "--reference", "--realtime"):
         assert flag in out
 
 
@@ -308,3 +301,66 @@ def test_run_with_the_reference_demodulator_writes_the_same_json(tmp_path: Path)
 def test_run_reports_a_missing_file(tmp_path: Path) -> None:
     result = run_cli("run", "--ifile", str(tmp_path / "nope.bin"))
     assert result.returncode == 1 and "nope.bin" in result.stderr
+
+
+def test_run_writes_receiver_json_beside_aircraft_json(tmp_path: Path) -> None:
+    out_dir = tmp_path / "data"
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
+    assert run_cli(*args, "--receiver", RECEIVER).returncode == 0
+    receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
+    assert receiver == {"refresh": 1000, "lat": 52.0, "lon": 4.5}
+
+
+def test_run_without_a_receiver_writes_no_location(tmp_path: Path) -> None:
+    out_dir = tmp_path / "data"
+    path = one_aircraft_file(tmp_path)
+    work = tmp_path / "elsewhere"  # no config.toml or config.local.toml here
+    work.mkdir()
+    result = run_cli("run", "--ifile", str(path), "--json", str(out_dir), cwd=work)
+    assert result.returncode == 0, result.stderr
+    receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
+    assert receiver == {"refresh": 1000}
+
+
+def test_run_realtime_writes_the_same_json(tmp_path: Path) -> None:
+    path = str(one_aircraft_file(tmp_path))
+    outputs = []
+    for extra in ([], ["--realtime"]):
+        out_dir = tmp_path / f"json{len(outputs)}"
+        result = run_cli("run", "--ifile", path, "--json", str(out_dir), *extra)
+        assert result.returncode == 0, result.stderr
+        outputs.append((out_dir / "aircraft.json").read_text(encoding="utf-8"))
+    assert outputs[0] == outputs[1]
+
+
+# --- serve --------------------------------------------------------------------
+
+
+def test_serve_help_lists_its_options() -> None:
+    out = run_cli("serve", "--help").stdout
+    for flag in ("--dir", "--host", "--port"):
+        assert flag in out
+
+
+def test_serve_serves_the_map(tmp_path: Path) -> None:
+    site = tmp_path / "public"
+    site.mkdir()
+    (site / "index.html").write_text("<!doctype html><title>map</title>", encoding="utf-8")
+    command = [sys.executable, "-m", "adsb", "serve", "--dir", str(site), "--port", "0"]
+    process = subprocess.Popen(command, stderr=subprocess.PIPE, text=True)
+    try:
+        line = process.stderr.readline()  # "adsb serve: the map is at http://127.0.0.1:PORT/ ..."
+        match = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
+        assert match, line
+        with urllib.request.urlopen(match.group(0), timeout=10) as response:
+            assert b"<title>map</title>" in response.read()
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+        process.stderr.close()
+
+
+def test_serve_needs_a_page_to_serve(tmp_path: Path) -> None:
+    result = run_cli("serve", "--dir", str(tmp_path / "nope"))
+    assert result.returncode == 1
+    assert "index.html" in result.stderr

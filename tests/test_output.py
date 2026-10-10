@@ -11,7 +11,15 @@ from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
 from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
-from adsb.output import aircraft_json, avr_line, describe, render_table, write_json_atomic
+from adsb.output import (
+    Pacer,
+    aircraft_json,
+    avr_line,
+    describe,
+    receiver_json,
+    render_table,
+    write_json_atomic,
+)
 from adsb.tracker import Tracker
 from tests.vectors import DF11_ACQ, IDENT_KLM1023, POS_EVEN, VEL_AIR, VEL_GROUND
 
@@ -173,3 +181,51 @@ def test_table_lists_each_aircraft() -> None:
     lines = render_table(tracker, now_s=3.0).splitlines()
     assert lines[0].split()[:4] == ["HEX", "FLIGHT", "ALT", "GS"]
     assert lines[2].split()[:4] == ["4840D6", "KLM1023", "38000", "159"]
+
+
+# --- receiver.json and real-time pacing (M7) ------------------------------------------
+
+
+def test_receiver_json_gives_the_refresh_interval_and_location() -> None:
+    assert receiver_json((52.0, 4.5), 1.0) == {"refresh": 1000, "lat": 52.0, "lon": 4.5}
+
+
+def test_receiver_json_without_a_location_has_none() -> None:
+    assert receiver_json(None, 0.5) == {"refresh": 500}
+
+
+class FakeClock:
+    def __init__(self, start: float) -> None:
+        self.t = start
+        self.sleeps: list[float] = []
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+
+def test_pacer_holds_file_time_to_the_wall_clock() -> None:
+    clock = FakeClock(100.0)
+    pacer = Pacer(clock=clock.now, sleep=clock.sleep)  # file time 0 is wall time 100
+    clock.t += 0.3  # a second of file takes 0.3 s to decode
+    pacer.wait_until(1.0)
+    assert clock.sleeps == [pytest.approx(0.7)]
+    assert clock.t == pytest.approx(101.0)
+
+
+def test_pacer_never_sleeps_when_running_behind() -> None:
+    clock = FakeClock(0.0)
+    pacer = Pacer(clock=clock.now, sleep=clock.sleep)
+    clock.t += 2.5
+    pacer.wait_until(2.0)
+    assert clock.sleeps == []
+
+
+def test_pacer_can_start_part_way_into_a_file() -> None:
+    clock = FakeClock(10.0)
+    pacer = Pacer(start_file_s=30.0, clock=clock.now, sleep=clock.sleep)
+    pacer.wait_until(31.0)
+    assert clock.sleeps == [pytest.approx(1.0)]

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADS-B map</title>
+<!--
+  The web map (M7). `python -m adsb serve` serves this page; `python -m adsb run
+  --json public/data` writes the two files it reads, in readsb's formats:
+    data/receiver.json  {"refresh": ms, "lat", "lon"}: polling interval, receiver
+    data/aircraft.json  {"now", "messages", "aircraft": [{hex, flight, alt_baro,
+                        gs, track, baro_rate, lat, lon, seen_pos, seen, ...}]}
+  The receiver location only ever comes from data/receiver.json (gitignored).
+-->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+  body { font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #status {
+    position: absolute; top: 10px; right: 10px; z-index: 1000;
+    background: rgba(255, 255, 255, 0.92); color: #222;
+    padding: 6px 10px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  }
+  .plane svg { position: absolute; left: 0; top: 0; width: 24px; height: 24px; }
+  .plane path { fill: #1d4ed8; stroke: #fff; stroke-width: 1; }
+  .plane.stale path { fill: #9ca3af; }
+  .plane .label {
+    position: absolute; left: 24px; top: -2px; white-space: pre;
+    font-size: 11px; line-height: 1.2; color: #111;
+    text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
+  }
+  .ring-label {
+    font-size: 11px; color: #555; white-space: nowrap;
+    text-shadow: 0 0 2px #fff, 0 0 2px #fff;
+  }
+  .details td { padding: 0 6px 0 0; }
+  .details td:first-child { color: #666; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="status">Waiting for data/aircraft.json …</div>
+<script>
+"use strict";
+
+const RING_NM = [50, 100, 150];
+const METRES_PER_NM = 1852;
+const TRAIL_S = 60;    // keep this much of each aircraft's track
+const STALE_S = 15;    // grey out a position older than this
+
+// An airliner seen from above, nose up (north); rotated to the track.
+const PLANE_SVG =
+  '<svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="M0,-11 L1.6,-8 L1.6,-3 L10,2 ' +
+  'L10,4 L1.6,1.6 L1.6,7 L4,9 L4,10.5 L0,9.5 L-4,10.5 L-4,9 L-1.6,7 L-1.6,1.6 L-10,4 ' +
+  'L-10,2 L-1.6,-3 L-1.6,-8 Z"/></svg><div class="label"></div>';
+
+const map = L.map("map", { worldCopyJump: true }).setView([20, 0], 2);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+const state = {
+  refreshMs: 1000,
+  receiverLoaded: false,
+  viewSet: false,       // the map has been centred once; after that the user moves it
+  lastNow: null,
+  planes: new Map(),    // hex -> {marker, trail, points, data}
+};
+window.adsbMap = { map, state };  // for the browser console, and docs/m7_evidence.md's check
+
+async function fetchJson(path) {
+  const response = await fetch(path, { cache: "no-store" });
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  return response.json();
+}
+
+function setStatus(text) {
+  document.getElementById("status").textContent = text;
+}
+
+// --- The receiver: a marker and range rings -------------------------------------------
+
+async function loadReceiver() {
+  let receiver;
+  try {
+    receiver = await fetchJson("data/receiver.json");
+  } catch {
+    return false;  // `run` has not started yet; try again next time
+  }
+  if (Number.isFinite(receiver.refresh) && receiver.refresh > 0) state.refreshMs = receiver.refresh;
+  if (Number.isFinite(receiver.lat) && Number.isFinite(receiver.lon)) {
+    const here = L.latLng(receiver.lat, receiver.lon);
+    L.circleMarker(here, { radius: 5, color: "#b91c1c", fillColor: "#dc2626", fillOpacity: 1 })
+      .bindTooltip("Receiver").addTo(map);
+    for (const nm of RING_NM) {
+      L.circle(here, {
+        radius: nm * METRES_PER_NM, fill: false, color: "#6b7280", weight: 1,
+        dashArray: "4 4", interactive: false,
+      }).addTo(map);
+      // One nautical mile is one minute of latitude, so the ring's top is nm/60 degrees north.
+      L.marker([here.lat + nm / 60, here.lng], {
+        interactive: false,
+        icon: L.divIcon({ className: "ring-label", html: `${nm} NM`, iconSize: [44, 14], iconAnchor: [22, 16] }),
+      }).addTo(map);
+    }
+    map.fitBounds(here.toBounds(2 * RING_NM[RING_NM.length - 1] * METRES_PER_NM));
+    state.viewSet = true;
+  }
+  return true;
+}
+
+// --- Aircraft ----------------------------------------------------------------------------
+
+function labelText(a) {
+  const name = (a.flight || "").trim() || a.hex.toUpperCase();
+  return Number.isFinite(a.alt_baro) ? `${name}\n${a.alt_baro} ft` : name;
+}
+
+function detailsTable(a) {
+  const rows = [
+    ["Address", a.hex.toUpperCase()],
+    ["Callsign", (a.flight || "").trim() || "-"],
+    ["Altitude", Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : "-"],
+    ["Ground speed", Number.isFinite(a.gs) ? `${a.gs} kt` : "-"],
+    ["Track", Number.isFinite(a.track) ? `${a.track}°` : "-"],
+    ["Vertical rate", Number.isFinite(a.baro_rate) ? `${a.baro_rate} ft/min` : "-"],
+    ["Position", `${a.lat.toFixed(5)}, ${a.lon.toFixed(5)}`],
+    ["Messages", String(a.messages)],
+    ["RSSI", Number.isFinite(a.rssi) ? `${a.rssi} dBFS` : "-"],
+  ];
+  const table = document.createElement("table");
+  table.className = "details";
+  for (const [name, value] of rows) {
+    const row = table.insertRow();
+    row.insertCell().textContent = name;
+    row.insertCell().textContent = value;
+  }
+  return table;
+}
+
+function addPlane(a) {
+  const plane = { points: [], data: a };
+  plane.marker = L.marker([a.lat, a.lon], {
+    icon: L.divIcon({ className: "plane", html: PLANE_SVG, iconSize: [24, 24], iconAnchor: [12, 12] }),
+    keyboard: false,
+  }).bindPopup(() => detailsTable(plane.data)).addTo(map);
+  plane.trail = L.polyline([], { color: "#2563eb", weight: 2, opacity: 0.55, interactive: false }).addTo(map);
+  return plane;
+}
+
+function updatePlane(plane, a, now) {
+  plane.data = a;
+  plane.marker.setLatLng([a.lat, a.lon]);
+  const element = plane.marker.getElement();
+  element.querySelector("svg").style.transform = `rotate(${Number.isFinite(a.track) ? a.track : 0}deg)`;
+  element.querySelector(".label").textContent = labelText(a);
+  element.classList.toggle("stale", a.seen_pos > STALE_S);
+  if (plane.marker.isPopupOpen()) plane.marker.setPopupContent(detailsTable(a));
+
+  // The trail: a point whenever the position changes, kept for TRAIL_S of file time.
+  const t = now - a.seen_pos;
+  const last = plane.points[plane.points.length - 1];
+  if (!last || last.lat !== a.lat || last.lon !== a.lon) plane.points.push({ lat: a.lat, lon: a.lon, t });
+  plane.points = plane.points.filter((p) => p.t >= now - TRAIL_S);
+  plane.trail.setLatLngs(plane.points.map((p) => [p.lat, p.lon]));
+}
+
+function removePlane(plane) {
+  plane.marker.remove();
+  plane.trail.remove();
+}
+
+function update(data) {
+  if (state.lastNow !== null && data.now < state.lastNow - 1) {
+    // File time went backwards: a new replay. Start the picture afresh.
+    for (const plane of state.planes.values()) removePlane(plane);
+    state.planes.clear();
+  }
+  state.lastNow = data.now;
+
+  const placed = data.aircraft.filter((a) => Number.isFinite(a.lat) && Number.isFinite(a.lon));
+  const current = new Set();
+  for (const a of placed) {
+    current.add(a.hex);
+    let plane = state.planes.get(a.hex);
+    if (!plane) {
+      plane = addPlane(a);
+      state.planes.set(a.hex, plane);
+    }
+    updatePlane(plane, a, data.now);
+  }
+  for (const [hex, plane] of state.planes) {
+    if (!current.has(hex)) {  // expired, or lost its position
+      removePlane(plane);
+      state.planes.delete(hex);
+    }
+  }
+
+  if (!state.viewSet && placed.length > 0) {  // no receiver location: frame the traffic
+    map.fitBounds(L.latLngBounds(placed.map((a) => [a.lat, a.lon])).pad(0.2));
+    state.viewSet = true;
+  }
+  setStatus(
+    `${placed.length} on the map, ${data.aircraft.length} heard · ` +
+    `${data.messages} messages · file time ${data.now.toFixed(1)} s`
+  );
+}
+
+async function tick() {
+  if (!state.receiverLoaded) state.receiverLoaded = await loadReceiver();
+  try {
+    update(await fetchJson("data/aircraft.json"));
+  } catch (error) {
+    setStatus(`Waiting for data/aircraft.json … (${error.message})`);
+  }
+  setTimeout(tick, state.refreshMs);
+}
+
+tick();
+</script>
+</body>
+</html>

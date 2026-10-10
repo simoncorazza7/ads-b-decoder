@@ -1,0 +1,48 @@
+"""public/index.html, the web map: what can be checked without a browser.
+
+Whether it shows the traffic correctly is checked in a browser against a replayed
+scenario (docs/m7_evidence.md); these tests pin down its contract with the rest.
+"""
+
+import re
+from pathlib import Path
+
+from adsb.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGE = ROOT / "public" / "index.html"
+
+
+def page() -> str:
+    return PAGE.read_text(encoding="utf-8")
+
+
+def test_leaflet_is_pinned_and_checked() -> None:
+    # One stylesheet and one script, each at an exact version with a hash, so a
+    # changed file on the CDN is refused rather than run.
+    tags = re.findall(r"<(?:link|script)[^>]*leaflet@[^>]*>", page())
+    assert len(tags) == 2
+    for tag in tags:
+        assert "leaflet@1.9.4/dist/" in tag
+        assert re.search(r'integrity="sha256-[A-Za-z0-9+/]{43}="', tag)
+        assert 'crossorigin=""' in tag
+
+
+def test_page_reads_what_run_writes() -> None:
+    text = page()
+    assert "data/aircraft.json" in text
+    assert "data/receiver.json" in text
+
+
+def test_page_uses_readsb_field_names() -> None:
+    text = page()
+    for field in ("hex", "flight", "alt_baro", "track", "lat", "lon", "seen_pos"):
+        assert re.search(rf"\.{field}\b", text), field
+
+
+def test_page_holds_no_receiver_location() -> None:
+    # The location comes from data/receiver.json at run time, never from the page.
+    receiver = load_config(ROOT).receiver
+    if receiver is not None:
+        lat, lon = receiver
+        assert str(lat) not in page() and str(lon) not in page()

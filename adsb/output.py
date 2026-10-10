@@ -9,11 +9,18 @@ to 8), alt_baro, gs (1 decimal), track (2), baro_rate, category, lat and lon (6)
 seen_pos (3), messages, seen (1) and rssi (1). Unknown fields are left out. For
 file input "now" is file time, so replays are deterministic. Files are written
 atomically: a temporary file in the same directory, then os.replace.
+
+receiver.json follows readsb too: "refresh" (how often aircraft.json is rewritten,
+in ms) and, when the receiver's location is known, "lat" and "lon". The web map
+reads it to centre itself and draw range rings. It is written beside
+aircraft.json (public/data, which git ignores), so the location stays out of git.
 """
 
 import json
 import os
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -111,8 +118,19 @@ def aircraft_json(tracker: Tracker, now_s: float) -> dict[str, Any]:
     }
 
 
+def receiver_json(receiver: tuple[float, float] | None, refresh_s: float) -> dict[str, Any]:
+    """readsb's receiver.json: the refresh interval in ms, and the location if known."""
+    data: dict[str, Any] = {"refresh": round(refresh_s * 1000)}
+    if receiver is not None:
+        data["lat"], data["lon"] = receiver
+    return data
+
+
 def _json_text(data: dict[str, Any]) -> str:
-    """Compact JSON with one aircraft per line, so diffs of snapshots stay readable."""
+    """Compact JSON; for aircraft.json, one aircraft per line, so diffs of
+    snapshots stay readable."""
+    if "aircraft" not in data:
+        return json.dumps(data, separators=(",", ":")) + "\n"
     head = {k: v for k, v in data.items() if k != "aircraft"}
     lines = [json.dumps(a, separators=(",", ":")) for a in data["aircraft"]]
     opening = json.dumps(head, separators=(",", ":"))[:-1] + ',"aircraft":['
@@ -138,6 +156,31 @@ def write_json_atomic(path: Path | str, data: dict[str, Any], attempts: int = 20
             if attempt == attempts - 1:
                 raise
             time.sleep(0.05)
+
+
+@dataclass
+class Pacer:
+    """Holds a file replay to the wall clock, for `run --realtime`.
+
+    Decoding a file runs several times faster than real time, so without pacing a
+    five-minute replay would flash past the web map in under a minute. File time
+    start_file_s is pinned to the wall clock when the pacer is made; wait_until
+    then sleeps until the wall clock reaches a later file time. A replay that has
+    fallen behind is never made to wait.
+    """
+
+    start_file_s: float = 0.0
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    _start_wall_s: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._start_wall_s = self.clock()
+
+    def wait_until(self, file_s: float) -> None:
+        delay = self._start_wall_s + (file_s - self.start_file_s) - self.clock()
+        if delay > 0:
+            self.sleep(delay)
 
 
 TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON    MSGS  SEEN  RSSI"

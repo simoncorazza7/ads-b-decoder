@@ -50,9 +50,10 @@ ruff format .
 python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
 python -m adsb decode --ifile data/modes1.bin --reference   # the same, via the readable (slow) demod.py
 python -m adsb run --ifile data/modes1.bin --json public/data
+python -m adsb run --ifile data/bench60.bin --json public/data --realtime --receiver 52.0,4.5   # replay for the map
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
-python -m adsb serve                                # static server for public/
+python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
@@ -74,10 +75,11 @@ adsb/
   decode/         ident.py, altitude.py, position.py (CPR), velocity.py
   encode/         encoders for the same message types
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
-  output.py       AVR lines, aircraft.json writer
+  output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
+  serve.py        static web server for public/ (`python -m adsb serve`)
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
   scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth
-public/index.html
+public/index.html  the web map (Leaflet); reads public/data/*.json
 tests/            vectors.py, golden/, test_*.py
 docs/             plots and investigation notes
 data/             recordings and synthetic files with *.truth.jsonl (all gitignored); data/README.md
@@ -382,7 +384,7 @@ Build:
 - serving via `python -m adsb serve`
 
 Done when:
-- [ ] Replaying a synthetic scenario shows smooth, correctly placed traffic.
+- [x] Replaying a synthetic scenario shows smooth, correctly placed traffic. (`docs/m7_evidence.md`: markers exactly at the `aircraft.json` positions, which were within 2.8 m of ground truth; one redraw per second of file time.)
 
 ### M8 Live input (once an RTL-SDR arrives)
 
@@ -414,5 +416,5 @@ Done when:
 - [ ] M4 Demodulator
 - [x] M5 Tracker and outputs
 - [x] M6 Real-time performance
-- [ ] M7 Web map
+- [x] M7 Web map
 - [ ] M8 Live input
