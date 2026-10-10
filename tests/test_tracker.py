@@ -3,14 +3,16 @@
 import math
 
 import pytest
-from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 
 from adsb.decode import decode_message
 from adsb.decode.position import cpr_global, cpr_local
+from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated, Progress
 from adsb.encode import encode_all_call, encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me, cpr_encode
+from adsb.encode.status import aircraft_status_me, operational_status_me, target_state_me
+from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.encode.velocity import air_velocity_me, ground_velocity_me
 from adsb.message import check_message
 from adsb.tracker import (
@@ -388,3 +390,57 @@ def test_an_unreadable_reply_altitude_changes_nothing() -> None:
     feed(tracker, encode_reply(4, ICAO, encode_ac13(23_400)), 0.2, nbits=56)
     feed(tracker, encode_reply(4, ICAO, 1 << (13 - 7)), 0.3, nbits=56)  # M = 1: metres
     assert tracker.aircraft[ICAO].alt_baro_ft == 23_400
+
+
+def status_messages() -> list[int]:
+    """One aircraft's status messages: a 7700 general emergency, the autopilot set
+    to 36,000 ft and 90 degrees with QNH 1013.6 hPa, and version 2 integrity."""
+    target = TargetState(
+        selected_alt_ft=36_000,
+        selected_alt_source="MCP/FCU",
+        qnh_hpa=800 + 267 * 0.8,
+        selected_heading_deg=90.0,
+        nac_p=9,
+        nic_baro=1,
+        sil=3,
+        autopilot=True,
+        vnav=False,
+        alt_hold=True,
+        approach=False,
+        lnav=True,
+        tcas_operational=True,
+    )
+    operational = OperationalStatus(
+        subtype=0,
+        version=2,
+        nic_supplement_a=0,
+        nac_p=10,
+        sil=3,
+        hrd=0,
+        nic_baro=1,
+        sil_supplement=0,
+        capability_class=0,
+        operational_mode=0,
+    )
+    return [
+        encode_extended_squitter(ICAO, me)
+        for me in (
+            aircraft_status_me(1, "7700"),
+            target_state_me(target),
+            operational_status_me(operational),
+        )
+    ]
+
+
+def test_status_messages_fill_in_emergency_autopilot_and_integrity() -> None:
+    tracker = Tracker()
+    for t, msg in enumerate(status_messages(), 1):
+        feed(tracker, msg, float(t))
+    a = tracker.aircraft[ICAO]
+    assert (a.emergency, a.squawk) == ("general", "7700")
+    assert (a.nav_altitude_mcp_ft, a.nav_altitude_fms_ft) == (36_000, None)
+    assert a.nav_qnh_hpa == pytest.approx(1013.6)
+    assert a.nav_heading_deg == 90.0
+    assert a.nav_modes == ("autopilot", "althold", "lnav", "tcas")
+    # Integrity from the last of TC 29 and TC 31: here TC 31's NACp 10.
+    assert (a.version, a.nac_p, a.sil, a.nic_baro) == (2, 10, 3, 1)

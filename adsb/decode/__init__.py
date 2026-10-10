@@ -7,9 +7,12 @@ and hands its ME field to the decoder for its type code (ME bits 1-5):
     9-18    airborne position       decode/position.py (barometric altitude)
     19      airborne velocity       decode/velocity.py
     20-22   airborne position       decode/position.py (GNSS height, undecoded)
+    28      aircraft status         decode/status.py (subtype 1: emergency, squawk)
+    29      target state, status    decode/status.py (subtype 1, DO-260B)
+    31      operational status      decode/status.py
 
 Everything else returns None for now: TC 0 (no position), surface position
-(5-8), and TC 23-31, including the stretch-goal status messages (28, 29, 31).
+(5-8), TC 23-27 and 30, and the subtypes decode/status.py leaves undecoded.
 
 DF18 is decoded only for CF 0 and 1, the ADS-B devices that use the same ME
 formats as DF17. TIS-B and ADS-R (CF 2-7) are not decoded yet.
@@ -22,15 +25,32 @@ identity code decode/surveillance.py reads.
 from adsb.bits import bits, me_bits
 from adsb.decode.ident import Identification, decode_identification
 from adsb.decode.position import BARO_TCS, GNSS_TCS, AirbornePosition, decode_airborne_position
+from adsb.decode.status import (
+    AircraftStatus,
+    OperationalStatus,
+    TargetState,
+    decode_aircraft_status,
+    decode_operational_status,
+    decode_target_state,
+)
 from adsb.decode.surveillance import Identity, ReplyAltitude, decode_reply
 from adsb.decode.velocity import AirVelocity, GroundVelocity, decode_velocity
 from adsb.message import Message
 
 IDENT_TCS = range(1, 5)
 VELOCITY_TC = 19
+AIRCRAFT_STATUS_TC, TARGET_STATE_TC, OPERATIONAL_STATUS_TC = 28, 29, 31
 DF18_ADSB_CFS = (0, 1)
 
-EsPayload = Identification | AirbornePosition | GroundVelocity | AirVelocity
+EsPayload = (
+    Identification
+    | AirbornePosition
+    | GroundVelocity
+    | AirVelocity
+    | AircraftStatus
+    | TargetState
+    | OperationalStatus
+)
 Payload = EsPayload | ReplyAltitude | Identity
 
 
@@ -49,6 +69,12 @@ def decode_extended_squitter(msg: Message) -> EsPayload | None:
         return decode_airborne_position(msg.raw)
     if tc == VELOCITY_TC:
         return decode_velocity(msg.raw)
+    if tc == AIRCRAFT_STATUS_TC:
+        return decode_aircraft_status(msg.raw)
+    if tc == TARGET_STATE_TC:
+        return decode_target_state(msg.raw)
+    if tc == OPERATIONAL_STATUS_TC:
+        return decode_operational_status(msg.raw)
     return None
 
 

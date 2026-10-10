@@ -7,10 +7,15 @@ Known, deliberate differences are excluded by name, with the reason:
 
 - TC 20-22 height: the referees disagree on its units, so we don't decode it.
 - Reserved velocity subtypes: we return None, like dump1090-fa.
+- TC 29 subtype 0: DO-260A's layout (ADS-B version 1), which pyModeS reads with
+  the DO-260B layout; we leave it undecoded (decided 2026-10-10).
+- TC 28 subtype 2 (an ACAS resolution advisory) and reserved TC 28/29/31
+  subtypes: undecoded, so None.
 """
 
 import pyModeS
 import pytest
+from adsb.decode.status import AircraftStatus, OperationalStatus, TargetState
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -104,3 +109,74 @@ def test_air_velocity(subtype: int, rest: int) -> None:
         assert theirs["heading"] is None
     else:
         assert theirs["heading"] == pytest.approx(ours.heading_deg, abs=ANGLE_TOL_DEG)
+
+
+# --- Status messages (stretch goal 3) -----------------------------------------------
+
+
+@EXAMPLES
+@given(st.integers(0, (1 << 48) - 1))
+def test_aircraft_status(rest: int) -> None:
+    ours, theirs = both_decode(28, (1 << 48) | rest)  # subtype 1 in ME bits 6-8
+    assert isinstance(ours, AircraftStatus)
+    assert (ours.emergency_state, ours.squawk) == (theirs["emergency_state"], theirs["squawk"])
+
+
+@EXAMPLES
+@given(st.integers(0, (1 << 49) - 1))
+def test_target_state(rest: int) -> None:
+    ours, theirs = both_decode(29, (1 << 49) | rest)  # subtype 1 in ME bits 6-7
+    assert isinstance(ours, TargetState)
+    assert ours.selected_alt_ft == theirs["selected_altitude"]
+    assert (ours.selected_alt_source or "N/A") == theirs["selected_altitude_source"]
+    assert ours.qnh_hpa == theirs["baro_pressure_setting"]
+    assert ours.selected_heading_deg == theirs["selected_heading"]
+    assert (ours.nac_p, ours.nic_baro, ours.sil) == (
+        theirs["nac_p"],
+        theirs["nic_baro"],
+        theirs["sil"],
+    )
+    assert (ours.autopilot, ours.vnav, ours.alt_hold, ours.approach, ours.lnav) == (
+        theirs["autopilot"],
+        theirs["vnav_mode"],
+        theirs["altitude_hold_mode"],
+        theirs["approach_mode"],
+        theirs["lnav_mode"],
+    )
+    assert ours.tcas_operational == theirs["tcas_operational"]
+
+
+@EXAMPLES
+@given(st.integers(0, 1), st.integers(0, (1 << 48) - 1))
+def test_operational_status(subtype: int, rest: int) -> None:
+    ours, theirs = both_decode(31, (subtype << 48) | rest)
+    assert isinstance(ours, OperationalStatus)
+    assert (ours.subtype, ours.version, ours.nic_supplement_a, ours.nac_p, ours.sil, ours.hrd) == (
+        theirs["subtype"],
+        theirs["version"],
+        theirs["nic_supplement_a"],
+        theirs["nac_p"],
+        theirs["sil"],
+        theirs["hrd"],
+    )
+    assert (ours.capability_class, ours.operational_mode) == (
+        theirs["capability_class"],
+        theirs["operational_mode"],
+    )
+    assert ours.nic_baro == theirs.get("nic_baro")
+    assert ours.sil_supplement == theirs.get("sil_supplement")
+
+
+@EXAMPLES
+@given(
+    st.sampled_from(
+        [(28, s, 48) for s in (0, 2, 3, 4, 5, 6, 7)]
+        + [(29, s, 49) for s in (0, 2, 3)]
+        + [(31, s, 48) for s in (2, 3, 4, 5, 6, 7)]
+    ),
+    LOW_51_BITS,
+)
+def test_undecoded_status_subtypes(case: tuple[int, int, int], rest: int) -> None:
+    tc, subtype, shift = case
+    ours, _ = both_decode(tc, (subtype << shift) | (rest & ((1 << shift) - 1)))
+    assert ours is None

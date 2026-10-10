@@ -45,6 +45,7 @@ from adsb.bits import bits
 from adsb.decode import Payload, decode_message
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
+from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated, Progress
@@ -100,6 +101,16 @@ class Aircraft:
     category: str | None = None
     alt_baro_ft: int | None = None
     squawk: str | None = None
+    emergency: str | None = None  # readsb's name, from TC 28
+    nav_altitude_mcp_ft: int | None = None  # the autopilot's selected altitude (TC 29)
+    nav_altitude_fms_ft: int | None = None
+    nav_qnh_hpa: float | None = None
+    nav_heading_deg: float | None = None
+    nav_modes: tuple[str, ...] | None = None  # readsb's names of the engaged modes
+    version: int | None = None  # ADS-B version (TC 31)
+    nac_p: int | None = None  # integrity: the latest of TC 29 and TC 31
+    sil: int | None = None
+    nic_baro: int | None = None
     gs_kt: float | None = None
     track_deg: float | None = None
     baro_rate_fpm: int | None = None
@@ -167,7 +178,40 @@ class Tracker:
                 aircraft.alt_baro_ft = payload.alt_baro_ft
         elif isinstance(payload, Identity):
             aircraft.squawk = payload.squawk
+        elif isinstance(payload, AircraftStatus):
+            aircraft.emergency = EMERGENCY_NAMES[payload.emergency_state]
+            aircraft.squawk = payload.squawk
+        elif isinstance(payload, TargetState):
+            self._target_state(aircraft, payload)
+        elif isinstance(payload, OperationalStatus):
+            aircraft.version = payload.version
+            aircraft.nac_p, aircraft.sil = payload.nac_p, payload.sil
+            if payload.nic_baro is not None:
+                aircraft.nic_baro = payload.nic_baro
         return None
+
+    @staticmethod
+    def _target_state(aircraft: Aircraft, state: TargetState) -> None:
+        if state.selected_alt_ft is not None:
+            if state.selected_alt_source == "FMS":
+                aircraft.nav_altitude_fms_ft = state.selected_alt_ft
+            else:
+                aircraft.nav_altitude_mcp_ft = state.selected_alt_ft
+        if state.qnh_hpa is not None:
+            aircraft.nav_qnh_hpa = state.qnh_hpa
+        if state.selected_heading_deg is not None:
+            aircraft.nav_heading_deg = state.selected_heading_deg
+        if state.autopilot is not None:  # the mode flags are valid
+            flags = {
+                "autopilot": state.autopilot,
+                "vnav": state.vnav,
+                "althold": state.alt_hold,
+                "approach": state.approach,
+                "lnav": state.lnav,
+                "tcas": state.tcas_operational,
+            }
+            aircraft.nav_modes = tuple(name for name, on in flags.items() if on)
+        aircraft.nac_p, aircraft.nic_baro, aircraft.sil = state.nac_p, state.nic_baro, state.sil
 
     def expire(self, now_s: float) -> None:
         """Forget aircraft silent for more than expiry_s."""

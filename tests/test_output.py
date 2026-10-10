@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 
 from adsb.decode import decode_extended_squitter, decode_message
+from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated
 from adsb.encode import encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
+from adsb.encode.status import aircraft_status_me, operational_status_me, target_state_me
 from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
@@ -329,3 +331,94 @@ def test_reply_summaries(df: int, code: int, expected: str) -> None:
     message = check_message(encode_reply(df, 0x4840D6, code), 56, frozenset({0x4840D6}))
     d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
     assert describe(d, decode_message(message)).endswith(f"DF{df} 4840D6 {expected}")
+
+
+ICAO = 0x4840D6
+
+
+def status_messages() -> list[int]:
+    """One aircraft's status messages: a 7700 general emergency, the autopilot set
+    to 36,000 ft and 90 degrees with QNH 1013.6 hPa, and version 2 integrity."""
+    target = TargetState(
+        selected_alt_ft=36_000,
+        selected_alt_source="MCP/FCU",
+        qnh_hpa=800 + 267 * 0.8,
+        selected_heading_deg=90.0,
+        nac_p=9,
+        nic_baro=1,
+        sil=3,
+        autopilot=True,
+        vnav=False,
+        alt_hold=True,
+        approach=False,
+        lnav=True,
+        tcas_operational=True,
+    )
+    operational = OperationalStatus(
+        subtype=0,
+        version=2,
+        nic_supplement_a=0,
+        nac_p=10,
+        sil=3,
+        hrd=0,
+        nic_baro=1,
+        sil_supplement=0,
+        capability_class=0,
+        operational_mode=0,
+    )
+    return [
+        encode_extended_squitter(ICAO, me)
+        for me in (
+            aircraft_status_me(1, "7700"),
+            target_state_me(target),
+            operational_status_me(operational),
+        )
+    ]
+
+
+def status_tracker() -> Tracker:
+    tracker = Tracker()
+    for t, msg in enumerate(status_messages(), 1):
+        message = check_message(msg, 112, frozenset())
+        d = Demodulated(1000 * t, 0.0, float(t), message, -20.0, 10.0)
+        tracker.update(d, decode_message(message))
+    return tracker
+
+
+def test_aircraft_json_gives_status_fields_in_readsbs_order() -> None:
+    (entry,) = aircraft_json(status_tracker(), 4.0)["aircraft"]
+    assert list(entry) == [
+        "hex",
+        "squawk",
+        "emergency",
+        "nav_qnh",
+        "nav_altitude_mcp",
+        "nav_heading",
+        "nav_modes",
+        "version",
+        "nic_baro",
+        "nac_p",
+        "sil",
+        "messages",
+        "seen",
+        "rssi",
+    ]
+    assert (entry["squawk"], entry["emergency"]) == ("7700", "general")
+    assert (entry["nav_qnh"], entry["nav_altitude_mcp"], entry["nav_heading"]) == (
+        1013.6,
+        36_000,
+        90.0,
+    )
+    assert entry["nav_modes"] == ["autopilot", "althold", "lnav", "tcas"]
+    assert (entry["version"], entry["nic_baro"], entry["nac_p"], entry["sil"]) == (2, 1, 10, 3)
+
+
+def test_status_summaries() -> None:
+    lines = []
+    for t, msg in enumerate(status_messages(), 1):
+        message = check_message(msg, 112, frozenset())
+        d = Demodulated(1000 * t, 0.0, float(t), message, -20.0, 10.0)
+        lines.append(describe(d, decode_message(message)))
+    assert lines[0].endswith("status: emergency general, squawk 7700")
+    assert lines[1].endswith("target state: 36000 ft (MCP/FCU), heading 90.0, QNH 1013.6 hPa")
+    assert lines[2].endswith("operational status: version 2, NACp 10, SIL 3")

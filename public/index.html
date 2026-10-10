@@ -32,6 +32,8 @@
     font-size: 11px; line-height: 1.2; color: #111;
     text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
   }
+  .plane.emergency path { fill: #dc2626; }
+  .plane.emergency .label { color: #b91c1c; font-weight: 600; }
   .ring-label {
     font-size: 11px; color: #555; white-space: nowrap;
     text-shadow: 0 0 2px #fff, 0 0 2px #fff;
@@ -115,9 +117,22 @@ async function loadReceiver() {
 
 // --- Aircraft ----------------------------------------------------------------------------
 
+function inEmergency(a) {
+  return Boolean(a.emergency) && a.emergency !== "none";
+}
+
 function labelText(a) {
   const name = (a.flight || "").trim() || a.hex.toUpperCase();
-  return Number.isFinite(a.alt_baro) ? `${name}\n${a.alt_baro} ft` : name;
+  const lines = [name];
+  if (Number.isFinite(a.alt_baro)) lines.push(`${a.alt_baro} ft`);
+  if (inEmergency(a)) lines.push(`EMERGENCY: ${a.emergency}`);
+  return lines.join("\n");
+}
+
+function selectedAltitude(a) {
+  if (Number.isFinite(a.nav_altitude_mcp)) return `${a.nav_altitude_mcp} ft (MCP/FCU)`;
+  if (Number.isFinite(a.nav_altitude_fms)) return `${a.nav_altitude_fms} ft (FMS)`;
+  return "-";
 }
 
 function detailsTable(a) {
@@ -125,10 +140,15 @@ function detailsTable(a) {
     ["Address", a.hex.toUpperCase()],
     ["Callsign", (a.flight || "").trim() || "-"],
     ["Squawk", a.squawk || "-"],
+    ["Emergency", a.emergency || "-"],
     ["Altitude", Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : "-"],
     ["Ground speed", Number.isFinite(a.gs) ? `${a.gs} kt` : "-"],
     ["Track", Number.isFinite(a.track) ? `${a.track}°` : "-"],
     ["Vertical rate", Number.isFinite(a.baro_rate) ? `${a.baro_rate} ft/min` : "-"],
+    ["Selected altitude", selectedAltitude(a)],
+    ["Selected heading", Number.isFinite(a.nav_heading) ? `${a.nav_heading}°` : "-"],
+    ["QNH", Number.isFinite(a.nav_qnh) ? `${a.nav_qnh} hPa` : "-"],
+    ["Autopilot modes", a.nav_modes ? a.nav_modes.join(", ") || "none" : "-"],
     ["Position", `${a.lat.toFixed(5)}, ${a.lon.toFixed(5)}`],
     ["Messages", String(a.messages)],
     ["RSSI", Number.isFinite(a.rssi) ? `${a.rssi} dBFS` : "-"],
@@ -160,6 +180,7 @@ function updatePlane(plane, a, now) {
   element.querySelector("svg").style.transform = `rotate(${Number.isFinite(a.track) ? a.track : 0}deg)`;
   element.querySelector(".label").textContent = labelText(a);
   element.classList.toggle("stale", a.seen_pos > STALE_S);
+  element.classList.toggle("emergency", inEmergency(a));
   if (plane.marker.isPopupOpen()) plane.marker.setPopupContent(detailsTable(a));
 
   // The trail: a point whenever the position changes, kept for TRAIL_S of file time.

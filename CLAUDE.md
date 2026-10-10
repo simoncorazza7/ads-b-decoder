@@ -75,7 +75,8 @@ adsb/
   crc.py          CRC-24, syndrome table, single-bit correction
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
   bits.py         1-indexed bit-field helpers
-  decode/         ident.py, altitude.py, position.py (CPR), velocity.py, surveillance.py (DF0/4/5/16/20/21)
+  decode/         ident.py, altitude.py, position.py (CPR), velocity.py, status.py (TC 28/29/31),
+                  surveillance.py (DF0/4/5/16/20/21)
   encode/         encoders for the same message types
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
@@ -413,7 +414,9 @@ Done when:
 1. Gillham altitude. (Done 2026-10-10: decoder and encoder, `adsb/decode/altitude.py`.)
 2. DF4/5/20/21 address/parity and 13-bit altitude. (Done 2026-10-10: altitude and squawk from replies,
    `adsb/decode/surveillance.py`; latest altitude wins, ADS-B or reply. Squawk goes to aircraft.json.)
-3. TC 28, 29 and 31.
+3. TC 28, 29 and 31. (Done 2026-10-10: `adsb/decode/status.py`. Emergency and squawk (TC 28 subtype 1),
+   the autopilot's settings and modes (TC 29 subtype 1, DO-260B only: pyModeS misreads version 1's
+   subtype 0, so it stays undecoded), version and integrity (TC 31). All go to aircraft.json.)
 4. Comm-B BDS 4,0, 5,0 and 6,0 inference, for wind and temperature from aircraft (see the Riddle).
 5. A polar range plot by bearing.
 6. SBS-1 (port 30003) output.

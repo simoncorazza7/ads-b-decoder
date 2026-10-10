@@ -4,12 +4,20 @@ AVR is the plain "*<hex>;" line dump1090 prints with --raw, one message per line
 in uppercase hex here (dump1090 prints lowercase).
 
 aircraft.json follows readsb (json_out.c): {"now", "messages", "aircraft": [...]},
-each aircraft with hex (lowercase, "~" for non-ICAO addresses), flight (padded
-to 8), alt_baro, gs (1 decimal), track (2), baro_rate, squawk (four octal digits,
-from DF5/21 replies), category, lat and lon (6),
-seen_pos (3), messages, seen (1) and rssi (1). Unknown fields are left out. For
-file input "now" is file time, so replays are deterministic. Files are written
-atomically: a temporary file in the same directory, then os.replace.
+each aircraft with, in readsb's order:
+
+- hex (lowercase, "~" for non-ICAO addresses), flight (padded to 8), alt_baro,
+  gs (1 decimal), track (2), baro_rate;
+- squawk (four octal digits, from DF5/21 replies or TC 28), emergency, category;
+- the autopilot's settings from TC 29: nav_qnh (1), nav_altitude_mcp or
+  nav_altitude_fms, nav_heading (1), nav_modes;
+- lat and lon (6), seen_pos (3);
+- version, nic_baro, nac_p and sil (TC 29 and 31);
+- messages, seen (1) and rssi (1).
+
+Unknown fields are left out. For file input "now" is file time, so replays are
+deterministic. Files are written atomically: a temporary file in the same
+directory, then os.replace.
 
 receiver.json follows readsb too: "refresh" (how often aircraft.json is rewritten,
 in ms) and, when the receiver's location is known, "lat" and "lon". The web map
@@ -31,6 +39,7 @@ from adsb.bits import me_bits
 from adsb.decode import Payload
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
+from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
@@ -75,6 +84,21 @@ def _payload(message: Message, payload: Payload | None) -> str:
         return f"altitude {_value(payload.alt_baro_ft, 'd')} ft"
     if isinstance(payload, Identity):
         return f"squawk {payload.squawk}"
+    if isinstance(payload, AircraftStatus):
+        emergency = EMERGENCY_NAMES[payload.emergency_state]
+        return f"status: emergency {emergency}, squawk {payload.squawk}"
+    if isinstance(payload, TargetState):
+        source = f" ({payload.selected_alt_source})" if payload.selected_alt_source else ""
+        return (
+            f"target state: {_value(payload.selected_alt_ft, 'd')} ft{source},"
+            f" heading {_value(payload.selected_heading_deg, '.1f')},"
+            f" QNH {_value(payload.qnh_hpa, '.1f')} hPa"
+        )
+    if isinstance(payload, OperationalStatus):
+        return (
+            f"operational status: version {payload.version},"
+            f" NACp {payload.nac_p}, SIL {payload.sil}"
+        )
     if message.df == 11:
         return "all-call"
     if message.df in (17, 18):
@@ -106,12 +130,27 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
         entry["baro_rate"] = a.baro_rate_fpm
     if a.squawk is not None:
         entry["squawk"] = a.squawk
+    if a.emergency is not None:
+        entry["emergency"] = a.emergency
     if a.category is not None:
         entry["category"] = a.category
+    if a.nav_qnh_hpa is not None:
+        entry["nav_qnh"] = round(a.nav_qnh_hpa, 1)
+    if a.nav_altitude_mcp_ft is not None:
+        entry["nav_altitude_mcp"] = a.nav_altitude_mcp_ft
+    if a.nav_altitude_fms_ft is not None:
+        entry["nav_altitude_fms"] = a.nav_altitude_fms_ft
+    if a.nav_heading_deg is not None:
+        entry["nav_heading"] = round(a.nav_heading_deg, 1)
+    if a.nav_modes is not None:
+        entry["nav_modes"] = list(a.nav_modes)
     if a.position is not None:
         entry["lat"] = round(a.position.lat_deg, 6)
         entry["lon"] = round(a.position.lon_deg, 6)
         entry["seen_pos"] = round(now_s - a.position.t_s, 3)
+    for name in ("version", "nic_baro", "nac_p", "sil"):
+        if (value := getattr(a, name)) is not None:
+            entry[name] = value
     entry["messages"] = a.messages
     entry["seen"] = round(now_s - a.last_seen_s, 1)
     if a.rssi_dbfs is not None:

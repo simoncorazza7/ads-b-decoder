@@ -6,6 +6,7 @@ from adsb.bits import put_me_bits
 from adsb.decode import decode_extended_squitter
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
+from adsb.decode.status import AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.encode import encode_extended_squitter
 from adsb.message import Message, check_message, from_hex
@@ -63,9 +64,28 @@ def test_supported_type_codes(tc: int) -> None:
     assert decode_extended_squitter(es_with_tc(tc, subtype=subtype)) is not None
 
 
-@pytest.mark.parametrize("tc", [0, 5, 6, 7, 8, *range(23, 32)])
+@pytest.mark.parametrize("tc", [0, 5, 6, 7, 8, *range(23, 28), 30])
 def test_unsupported_type_codes_return_none(tc: int) -> None:
     assert decode_extended_squitter(es_with_tc(tc)) is None
+
+
+# es_with_tc puts `subtype` in ME bits 6-8; TC 29's subtype is only bits 6-7.
+@pytest.mark.parametrize(
+    ("tc", "bits_6_to_8", "kind"),
+    [
+        (28, 1, AircraftStatus),
+        (29, 0b010, TargetState),
+        (31, 0, OperationalStatus),
+        (31, 1, OperationalStatus),
+    ],
+)
+def test_status_type_codes(tc: int, bits_6_to_8: int, kind: type) -> None:
+    assert isinstance(decode_extended_squitter(es_with_tc(tc, subtype=bits_6_to_8)), kind)
+
+
+@pytest.mark.parametrize(("tc", "bits_6_to_8"), [(28, 0), (28, 2), (29, 0), (31, 2)])
+def test_undecoded_status_subtypes_return_none(tc: int, bits_6_to_8: int) -> None:
+    assert decode_extended_squitter(es_with_tc(tc, subtype=bits_6_to_8)) is None
 
 
 def test_reserved_velocity_subtype_returns_none() -> None:
