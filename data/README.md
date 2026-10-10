@@ -20,6 +20,14 @@ python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --seed 0 --ou
 
 Scenarios centre on the receiver in `config.local.toml`, or on `--receiver LAT,LON`.
 
+Two evidence scripts make their own files, around the public test location
+52.0° N, 4.5° E:
+
+- `bench60.bin` (240 MB): `python docs/m6_benchmark.py`, the M6 benchmark.
+- `m3_clean.bin` (4 MB): `python docs/dump1090_evidence.py`, a clean 30 dB file
+  for dump1090. dump1090's output for it, `m3_clean.dump1090.txt`, is gitignored
+  as well; the script says how to make it.
+
 ## modes1.bin
 
 A short real-world recording shipped with antirez's original dump1090 as its

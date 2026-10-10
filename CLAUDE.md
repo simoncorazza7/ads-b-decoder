@@ -57,6 +57,7 @@ python -m adsb serve                                # the web map at http://127.
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
+python docs/dump1090_evidence.py                    # M3/M4 evidence against dump1090 (it says what to run in WSL)
 ```
 
 ## Layout
@@ -322,7 +323,7 @@ Build:
 
 Done when:
 - [x] Generated files load in our reader.
-- [ ] If dump1090 is built, it decodes a clean high-SNR file. (Waiting on WSL, 2026-10-09.)
+- [x] If dump1090 is built, it decodes a clean high-SNR file. (`docs/dump1090_evidence.md`: antirez's dump1090 decodes 817 of 1,000 messages at 30 dB, nothing it outputs unsent; its misses are almost all 0.4–0.5 samples off.)
 
 ### M4 Demodulator
 
@@ -345,7 +346,7 @@ Expected differences, to note rather than chase:
 - **Output format.** It prints hex in lowercase; compare case-insensitively.
 
 Done when:
-- [ ] We recover at least 95% of the golden CRC-valid messages, and each miss is investigated in `docs/`.
+- [x] We recover at least 95% of the golden CRC-valid messages, and each miss is investigated in `docs/`. (217 of 217, no misses; `tests/test_m4_golden.py`, `docs/dump1090_evidence.md`.)
 - [x] 100% of our output passes CRC.
 - [x] We decode at least 99% of messages in high-SNR synthetic files. "High SNR" means 20 dB (as defined in `adsb/synth.py`), measured on messages that don't overlap another one: 2,000 given messages with random timing, phase and frequency offset, plus the non-overlapping messages of a 20-aircraft scenario. Report the decode rate of overlapping messages separately.
 - [x] A decode-rate-vs-SNR plot is saved in `docs/`. (`docs/m4_synthetic.md`: 99.90% of 2,000 given messages and 99.80% of non-overlapping scenario messages at 20 dB.)
@@ -412,8 +413,8 @@ Done when:
 - [x] M0 Scaffolding
 - [x] M1 CRC and framing
 - [x] M2 Field decoders and encoders
-- [ ] M3 Synthetic signal generator
-- [ ] M4 Demodulator
+- [x] M3 Synthetic signal generator
+- [x] M4 Demodulator
 - [x] M5 Tracker and outputs
 - [x] M6 Real-time performance
 - [x] M7 Web map

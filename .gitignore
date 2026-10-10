@@ -10,6 +10,9 @@ data/*.bin
 # Ground truth for synthetic files: its positions reveal the receiver location
 data/*.jsonl
 
+# dump1090's output for synthetic files (remade by docs/dump1090_evidence.py's steps)
+data/*.dump1090.txt
+
 # Live output written by `python -m adsb run --json public/data`
 public/data/
 
