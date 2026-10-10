@@ -1,6 +1,8 @@
 """AVR lines, decoded summaries, aircraft.json and the terminal table."""
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -12,10 +14,12 @@ from adsb.encode.position import airborne_position_me
 from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
 from adsb.output import (
+    LiveMonitor,
     Pacer,
     aircraft_json,
     avr_line,
     describe,
+    process_memory_mb,
     receiver_json,
     render_table,
     write_json_atomic,
@@ -229,3 +233,65 @@ def test_pacer_can_start_part_way_into_a_file() -> None:
     pacer = Pacer(start_file_s=30.0, clock=clock.now, sleep=clock.sleep)
     pacer.wait_until(31.0)
     assert clock.sleeps == [pytest.approx(1.0)]
+
+
+# --- Live input (M8) ------------------------------------------------------------------
+
+
+def heard_tracker(times: list[float]) -> Tracker:
+    tracker = Tracker()
+    for t in times:
+        d = demodulated(IDENT_KLM1023.msg_hex)
+        d = d.__class__(**{**d.__dict__, "t_s": t})
+        tracker.update(d, decode_extended_squitter(d.message))
+    return tracker
+
+
+def test_live_aircraft_json_gives_now_as_wall_clock_time() -> None:
+    tracker = heard_tracker([1.0, 2.0])
+    file_time = aircraft_json(tracker, 3.0)
+    live = aircraft_json(tracker, 3.0, epoch_s=1_790_000_000.0)
+    assert live["now"] == 1_790_000_003.0
+    assert live["aircraft"] == file_time["aircraft"]  # seen, seen_pos: still relative
+
+
+def test_live_monitor_reports_each_minute_of_signal() -> None:
+    clock = FakeClock(1000.0)
+    monitor = LiveMonitor(epoch_s=1000.0, clock=clock.now, memory_mb=lambda: None)
+    tracker = heard_tracker([5.0, 6.0, 7.0])
+    clock.t = 1030.5
+    assert monitor.lines(tracker, 30.0) == []
+    clock.t = 1060.5
+    (line,) = monitor.lines(tracker, 60.0)
+    assert "3 messages in the last 60 s" in line and "1 aircraft" in line
+    assert "0.5 s behind" in line
+    tracker = heard_tracker([5.0, 6.0, 7.0, 70.0])  # one more message by 120 s
+    clock.t = 1120.5
+    (line,) = monitor.lines(tracker, 120.0)
+    assert "1 messages in the last 60 s" in line
+
+
+def test_live_monitor_warns_when_falling_behind_at_most_once_a_minute() -> None:
+    clock = FakeClock(1000.0)
+    monitor = LiveMonitor(epoch_s=1000.0, clock=clock.now, memory_mb=lambda: None)
+    tracker = Tracker()
+    clock.t = 1008.0  # sample time 1 s was received 7 s ago
+    (warning,) = monitor.lines(tracker, 1.0)
+    assert "7.0 s behind" in warning and "dropped" in warning
+    clock.t = 1030.0
+    assert monitor.lines(tracker, 2.0) == []  # still behind, but warned 22 s ago
+    clock.t = 1070.0
+    assert any("behind" in line for line in monitor.lines(tracker, 3.0))
+
+
+def test_live_monitor_reports_memory_in_use() -> None:
+    clock = FakeClock(1060.0)
+    monitor = LiveMonitor(epoch_s=1000.0, clock=clock.now, memory_mb=lambda: 123.4)
+    (line,) = monitor.lines(Tracker(), 60.0)
+    assert line.endswith(", 123 MB in use")
+
+
+def test_process_memory_is_measured_where_it_can_be() -> None:
+    memory = process_memory_mb()
+    if sys.platform == "win32" or Path("/proc/self/status").is_file():
+        assert memory is not None and 10 < memory < 100_000

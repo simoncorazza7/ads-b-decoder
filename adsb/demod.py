@@ -98,6 +98,19 @@ class Demodulated:
     confidence: float  # mean |a - b| over the message's bits, in counts
 
 
+@dataclass(frozen=True)
+class Progress:
+    """A mark among demodulate_chunks' messages (with progress=True): every
+    message whose preamble starts before t_s has now been output, and every
+    message still to come starts at or after it.
+
+    On live input a quiet sky produces no messages for a while; the marks are
+    how whoever reads the messages (tracker.replay) knows time has moved on.
+    """
+
+    t_s: float
+
+
 def magnitude(samples: np.ndarray) -> np.ndarray:
     """|s| of each complex sample, as float32 counts."""
     return np.abs(samples).astype(np.float32)
@@ -511,9 +524,14 @@ def _demodulate_chunk(
 
 
 def demodulate_chunks(
-    chunks: Iterable[Chunk], known: KnownAddresses | None = None
-) -> Iterator[Demodulated]:
-    """Demodulate a stream of chunks in order, sharing one set of known addresses."""
+    chunks: Iterable[Chunk], known: KnownAddresses | None = None, *, progress: bool = False
+) -> Iterator[Demodulated | Progress]:
+    """Demodulate a stream of chunks in order, sharing one set of known addresses.
+
+    With progress=True, a Progress mark follows each chunk's messages. A chunk
+    owns the preamble starts up to its end_owned, and the next chunk carries on
+    from there, so the mark is at that point's time.
+    """
     known = KnownAddresses() if known is None else known
     resume = 0
     for chunk in chunks:
@@ -521,3 +539,5 @@ def demodulate_chunks(
         yield from found
         if found:
             known.prune(found[-1].t_s)
+        if progress:
+            yield Progress((chunk.start + chunk.end_owned) / SAMPLE_RATE_HZ)

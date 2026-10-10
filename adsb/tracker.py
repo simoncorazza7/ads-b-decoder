@@ -46,7 +46,7 @@ from adsb.decode import EsPayload, decode_extended_squitter
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.velocity import AirVelocity, GroundVelocity
-from adsb.demod import Demodulated
+from adsb.demod import Demodulated, Progress
 
 PAIR_WINDOW_S = 10.0
 LOCAL_REF_MAX_AGE_S = 30.0
@@ -237,22 +237,32 @@ class Tracker:
 
 
 def replay(
-    messages: Iterable[Demodulated],
+    events: Iterable[Demodulated | Progress],
     tracker: Tracker,
     *,
     interval_s: float,
-    end_s: float,
+    end_s: float | None = None,
     on_snapshot: Callable[[float], None],
 ) -> None:
     """Feed messages to the tracker in time order, taking a snapshot each time
-    message time passes a whole interval, and once more at end_s.
+    message time passes a whole interval, and once more at the end.
 
     Silent aircraft expire just before each snapshot. Snapshots follow message
     time, not the wall clock, so a replay gives the same files however fast it
     runs.
+
+    Progress marks (demodulate_chunks with progress=True) take the snapshots a
+    quiet spell would otherwise hold up: on live input nothing may be heard for
+    seconds, yet aircraft.json should keep updating and silent aircraft expire.
+    They change no snapshot. A snapshot at T holds the messages before T; when a
+    mark at t >= T arrives, every message so far is before T (a later one would
+    already have taken the snapshot) and every message to come is at or after t.
+
+    The end is end_s, or without it, the last mark or message.
     """
     k = 1
     last: float | None = None
+    reached = 0.0
 
     def snapshot(now: float) -> None:
         nonlocal last
@@ -260,13 +270,19 @@ def replay(
         on_snapshot(now)
         last = now
 
-    for d in messages:
-        while d.t_s >= k * interval_s:
+    def snapshots_up_to(t: float) -> None:
+        """Every snapshot due at or before t (a message at T comes after T's snapshot)."""
+        nonlocal k
+        while k * interval_s <= t:
             snapshot(k * interval_s)
             k += 1
-        tracker.update(d, decode_extended_squitter(d.message))
-    while k * interval_s <= end_s:
-        snapshot(k * interval_s)
-        k += 1
-    if last != end_s:
-        snapshot(end_s)
+
+    for event in events:
+        reached = max(reached, event.t_s)
+        snapshots_up_to(event.t_s)
+        if not isinstance(event, Progress):
+            tracker.update(event, decode_extended_squitter(event.message))
+    end = reached if end_s is None else end_s
+    snapshots_up_to(end)
+    if last != end:
+        snapshot(end)

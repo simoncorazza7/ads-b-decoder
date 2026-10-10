@@ -1,5 +1,6 @@
 """The RTL-SDR byte format and file reading."""
 
+import io
 from pathlib import Path
 
 import numpy as np
@@ -10,10 +11,13 @@ from hypothesis import strategies as st
 from adsb.io import (
     CENTRE,
     CHUNK_OVERLAP,
+    SAMPLE_RATE_HZ,
+    WallClock,
     chunked,
     from_uint8_iq,
     read_chunks,
     read_iq_file,
+    read_stream,
     to_uint8_iq,
     write_iq_file,
 )
@@ -130,3 +134,70 @@ def test_empty_file_has_no_chunks(tmp_path: Path) -> None:
     path = tmp_path / "empty.bin"
     path.write_bytes(b"")
     assert list(read_chunks(path)) == []
+
+
+# --- Streams (stdin, a pipe from rtl_sdr) ---------------------------------------------
+
+
+class Trickle(io.RawIOBase):
+    """A pipe that hands over its bytes in reads of awkward sizes, odd ones included."""
+
+    def __init__(self, data: bytes, sizes: list[int]) -> None:
+        self.data, self.sizes, self.at, self.k = data, sizes, 0, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:
+        size = self.sizes[self.k % len(self.sizes)]
+        self.k += 1
+        piece = self.data[self.at : self.at + min(size, n if n >= 0 else size)]
+        self.at += len(piece)
+        return piece
+
+
+def same_chunks(a, b) -> None:
+    a, b = list(a), list(b)
+    assert [(c.start, c.first_owned, c.end_owned) for c in a] == [
+        (c.start, c.first_owned, c.end_owned) for c in b
+    ]
+    for x, y in zip(a, b, strict=True):
+        assert np.array_equal(x.samples, y.samples)
+
+
+@pytest.mark.parametrize("chunk_samples", [300, 1000, 1 << 20])
+def test_a_stream_is_chunked_exactly_as_the_file(tmp_path: Path, chunk_samples: int) -> None:
+    raw = np.random.default_rng(1).integers(0, 256, 2 * 5_003, dtype=np.uint8).tobytes()
+    path = tmp_path / "x.bin"
+    path.write_bytes(raw)
+    with path.open("rb") as f:
+        same_chunks(read_stream(f, chunk_samples), read_chunks(path, chunk_samples))
+
+
+@given(st.lists(st.integers(1, 3_001), min_size=1, max_size=8))
+def test_short_and_odd_reads_change_nothing(sizes: list[int]) -> None:
+    raw = np.random.default_rng(2).integers(0, 256, 2 * 4_001, dtype=np.uint8).tobytes()
+    whole = io.BytesIO(raw)
+    same_chunks(read_stream(Trickle(raw, sizes), 700), read_stream(whole, 700))
+
+
+def test_a_lone_byte_at_the_end_is_dropped() -> None:
+    chunks = list(read_stream(io.BytesIO(bytes([0, 255, 127, 128, 9])), 10))
+    assert [c.samples.size for c in chunks] == [2]
+
+
+def test_an_empty_stream_has_no_chunks() -> None:
+    assert list(read_stream(io.BytesIO(b""))) == []
+
+
+def test_wall_clock_pins_sample_zero_by_the_first_chunk() -> None:
+    raw = np.zeros(2 * 3_000, dtype=np.uint8).tobytes()
+    arrivals = iter([100.0, 101.0])
+    wall = WallClock(clock=lambda: next(arrivals))
+    assert wall.epoch_s is None
+    chunks = wall.watch(read_stream(io.BytesIO(raw), 1_000))
+    first = next(chunks)
+    # The first chunk's last sample arrived at 100.0, so sample 0 arrived earlier.
+    assert wall.epoch_s == 100.0 - (first.start + first.samples.size) / SAMPLE_RATE_HZ
+    assert len(list(chunks)) == 2  # the rest pass through, and the clock stays put
+    assert wall.epoch_s == 100.0 - (first.start + first.samples.size) / SAMPLE_RATE_HZ

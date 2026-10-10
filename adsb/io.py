@@ -16,9 +16,11 @@ runs tile the stream exactly, so every message is looked for exactly once.
 `chunked` works on any stream of sample blocks, so stdin (M8) can use it too.
 """
 
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 
@@ -108,15 +110,53 @@ def chunked(
         owned = end
 
 
-def read_chunks(path: Path | str, chunk_samples: int = CHUNK_SAMPLES) -> Iterator[Chunk]:
-    """Read an RTL-SDR raw file as overlapping chunks without loading it whole."""
+def read_stream(stream: BinaryIO, chunk_samples: int = CHUNK_SAMPLES) -> Iterator[Chunk]:
+    """Read RTL-SDR raw bytes from a stream (stdin, say, piped from rtl_sdr) as
+    overlapping chunks, exactly as read_chunks does for a file.
+
+    A pipe may hand over fewer bytes than asked for, even an odd number that
+    splits an I/Q pair; the odd byte waits for the next read. A lone byte left
+    at the very end can't make a sample, so it is dropped.
+    """
 
     def blocks() -> Iterator[np.ndarray]:
-        with Path(path).open("rb") as f:
-            while raw := f.read(2 * chunk_samples):
-                yield from_uint8_iq(np.frombuffer(raw, dtype=np.uint8))
+        spare = b""
+        while raw := stream.read(2 * chunk_samples):
+            raw = spare + raw
+            usable = len(raw) - len(raw) % 2
+            spare = raw[usable:]
+            if usable:
+                yield from_uint8_iq(np.frombuffer(raw[:usable], dtype=np.uint8))
 
     return chunked(blocks(), chunk_samples)
+
+
+class WallClock:
+    """Pins stream time to the wall clock, for live input.
+
+    Stream time is the sample index / 2 MS/s, so decoding stays as deterministic
+    as for a file. To say when something happened, it needs the wall-clock time
+    of sample 0, epoch_s. That is set when the first chunk arrives: its last
+    sample has only just come in, so sample 0 came in that chunk's length
+    earlier. (The moment `run` starts would be early by however long rtl_sdr
+    takes to start streaming.)
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self.clock = clock
+        self.epoch_s: float | None = None
+
+    def watch(self, chunks: Iterable[Chunk]) -> Iterator[Chunk]:
+        for chunk in chunks:
+            if self.epoch_s is None:
+                self.epoch_s = self.clock() - (chunk.start + chunk.samples.size) / SAMPLE_RATE_HZ
+            yield chunk
+
+
+def read_chunks(path: Path | str, chunk_samples: int = CHUNK_SAMPLES) -> Iterator[Chunk]:
+    """Read an RTL-SDR raw file as overlapping chunks without loading it whole."""
+    with Path(path).open("rb") as f:
+        yield from read_stream(f, chunk_samples)
 
 
 def write_iq_file(path: Path | str, chunks: Iterable[np.ndarray]) -> int:

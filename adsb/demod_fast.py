@@ -43,6 +43,7 @@ from adsb.demod import (
     PREAMBLE_MIN_SNR,
     PREAMBLE_SAMPLES,
     Demodulated,
+    Progress,
     _accept,
     _coarse_weights,
     _complex_weights,
@@ -53,7 +54,7 @@ from adsb.demod import (
     magnitude,
 )
 from adsb.demod import noise_floor as median_noise_floor
-from adsb.io import Chunk
+from adsb.io import SAMPLE_RATE_HZ, Chunk
 from adsb.message import KnownAddresses, check_message, message_length
 
 SHORTEST_SPAN = PREAMBLE_SAMPLES + 2 * 56  # _try_message needs this many samples from j
@@ -405,9 +406,14 @@ def _demodulate_chunk(
 
 
 def demodulate_chunks(
-    chunks: Iterable[Chunk], known: KnownAddresses | None = None, threads: int | None = None
-) -> Iterator[Demodulated]:
-    """Demodulate a stream of chunks in order, exactly as demod.demodulate_chunks does.
+    chunks: Iterable[Chunk],
+    known: KnownAddresses | None = None,
+    threads: int | None = None,
+    *,
+    progress: bool = False,
+) -> Iterator[Demodulated | Progress]:
+    """Demodulate a stream of chunks in order, exactly as demod.demodulate_chunks does,
+    Progress marks included (progress=True).
 
     `threads` is how many threads compute the retries (default: one per CPU).
     """
@@ -421,3 +427,5 @@ def demodulate_chunks(
             yield from found
             if found:
                 known.prune(found[-1].t_s)
+            if progress:
+                yield Progress((chunk.start + chunk.end_owned) / SAMPLE_RATE_HZ)

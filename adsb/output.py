@@ -17,7 +17,9 @@ aircraft.json (public/data, which git ignores), so the location stays out of git
 """
 
 import json
+import math
 import os
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -109,10 +111,15 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
     return entry
 
 
-def aircraft_json(tracker: Tracker, now_s: float) -> dict[str, Any]:
-    """The tracker's state as readsb's aircraft.json, aircraft in address order."""
+def aircraft_json(tracker: Tracker, now_s: float, epoch_s: float = 0.0) -> dict[str, Any]:
+    """The tracker's state as readsb's aircraft.json, aircraft in address order.
+
+    now_s is stream time (sample index / 2 MS/s). For live input epoch_s is the
+    wall-clock time of sample 0, which makes "now" Unix time, as readsb's is;
+    "seen" and "seen_pos" are differences, so they don't change.
+    """
     return {
-        "now": round(now_s, 3),
+        "now": round(epoch_s + now_s, 3),
         "messages": tracker.messages,
         "aircraft": [_aircraft_entry(tracker.aircraft[k], now_s) for k in sorted(tracker.aircraft)],
     }
@@ -181,6 +188,96 @@ class Pacer:
         delay = self._start_wall_s + (file_s - self.start_file_s) - self.clock()
         if delay > 0:
             self.sleep(delay)
+
+
+def process_memory_mb() -> float | None:
+    """This process's private memory in MB, or None where it can't be read.
+
+    On Windows, the committed private bytes (what a leak would grow); on Linux,
+    the resident set from /proc. For watching a long live run.
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+            _fields_ = [("cb", ctypes.c_ulong), ("page_faults", ctypes.c_ulong)] + [
+                (name, ctypes.c_size_t)
+                for name in (
+                    "peak_working_set",
+                    "working_set",
+                    "quota_peak_paged_pool",
+                    "quota_paged_pool",
+                    "quota_peak_non_paged_pool",
+                    "quota_non_paged_pool",
+                    "private",
+                    "peak_private",
+                )
+            ]
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        process = ctypes.c_void_p(kernel32.GetCurrentProcess())
+        if kernel32.K32GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+            return counters.private / 2**20
+        return None
+    status = Path("/proc/self/status")
+    if status.is_file():
+        for line in status.read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) / 1024
+    return None
+
+
+@dataclass
+class LiveMonitor:
+    """For live input (`run --stdin`): a status line each minute of signal, and a
+    warning when decoding falls behind the receiver.
+
+    epoch_s is the wall-clock time of sample 0, so the sample at stream time t
+    arrived at about epoch_s + t. When the wall clock is well past that, samples
+    are queueing in the pipe; once it is full, rtl_sdr starts dropping them.
+    The warning repeats at most once per `every_s` of wall-clock time.
+    """
+
+    epoch_s: float
+    every_s: float = 60.0
+    behind_warn_s: float = 5.0
+    clock: Callable[[], float] = time.time
+    memory_mb: Callable[[], float | None] = process_memory_mb
+    _next_report_s: float = field(init=False)
+    _messages_then: int = field(default=0, init=False)
+    _warned_at: float = field(default=-math.inf, init=False)
+
+    def __post_init__(self) -> None:
+        self._next_report_s = self.every_s
+
+    def lines(self, tracker: Tracker, now_s: float) -> list[str]:
+        """What to print at a snapshot taken at stream time now_s (often nothing)."""
+        out = []
+        wall = self.clock()
+        behind = wall - (self.epoch_s + now_s)
+        if behind > self.behind_warn_s and wall - self._warned_at >= self.every_s:
+            self._warned_at = wall
+            out.append(
+                f"adsb run: warning: decoding is {behind:.1f} s behind the receiver;"
+                " if that keeps growing, samples will be dropped"
+            )
+        if now_s >= self._next_report_s:
+            stamp = time.strftime("%H:%M:%S", time.localtime(self.epoch_s + now_s))
+            placed = sum(a.position is not None for a in tracker.aircraft.values())
+            memory = self.memory_mb()
+            out.append(
+                f"adsb run: {stamp} {tracker.messages - self._messages_then} messages in the"
+                f" last {self.every_s:.0f} s, {len(tracker.aircraft)} aircraft"
+                f" ({placed} with a position), {behind:.1f} s behind"
+                + (f", {memory:.0f} MB in use" if memory is not None else "")
+            )
+            self._messages_then = tracker.messages
+            while self._next_report_s <= now_s:
+                self._next_report_s += self.every_s
+        return out
 
 
 TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON    MSGS  SEEN  RSSI"

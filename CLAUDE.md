@@ -54,10 +54,12 @@ python -m adsb run --ifile data/bench60.bin --json public/data --realtime --rece
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
+rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
 python docs/dump1090_evidence.py                    # M3/M4 evidence against dump1090 (it says what to run in WSL)
+python docs/m8_soak.py                              # M8 soak: an hour of signal through `run --stdin` (~10 min on mains)
 ```
 
 ## Layout
@@ -394,6 +396,12 @@ Build:
 - optionally, reading directly via pyrtlsdr
 
 On Windows, pipe in cmd or WSL, because older PowerShell versions corrupt binary pipes.
+
+Built before the hardware (2026-10-10): `--stdin` for `run` and `decode`, giving the same messages
+and tracks as `--ifile`; stream time pinned to the wall clock, so live `aircraft.json` has Unix time;
+snapshots that keep coming when nothing is heard (the demodulators' progress marks); a status line
+each minute, with memory use, and a warning if decoding falls behind. `docs/m8_soak.md` pipes an
+hour of signal through it. Still to do with the dongle: the live hour, and pyrtlsdr if wanted.
 
 Done when:
 - [ ] It runs live for an hour without crashing, with a steady message rate.

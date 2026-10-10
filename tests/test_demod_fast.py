@@ -267,6 +267,22 @@ def test_random_files(seed: int, snr_db: float, overlap: float, count: int) -> N
     assert_identical(samples, chunk_samples=int(rng.integers(300, 20_000)))
 
 
+def test_progress_marks_are_the_same() -> None:
+    samples = offset_signal(-5, 13.0, count=60, seed=7)
+    ref = list(demod.demodulate_chunks(chunked([samples], 3000), progress=True))
+    fast = list(demod_fast.demodulate_chunks(chunked([samples], 3000), progress=True))
+    kinds = [type(i).__name__ for i in ref]
+    assert kinds == [type(i).__name__ for i in fast]
+    assert kinds.count("Progress") > 5
+    assert [i for i in ref if isinstance(i, demod.Progress)] == [
+        i for i in fast if isinstance(i, demod.Progress)
+    ]
+    assert_same_results(
+        [i for i in ref if not isinstance(i, demod.Progress)],
+        [i for i in fast if not isinstance(i, demod.Progress)],
+    )
+
+
 # --- Identity on recordings -----------------------------------------------------------
 
 

@@ -6,7 +6,7 @@ import pytest
 
 from adsb.decode import decode_extended_squitter
 from adsb.decode.position import cpr_global, cpr_local
-from adsb.demod import Demodulated
+from adsb.demod import Demodulated, Progress
 from adsb.encode import encode_all_call, encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me, cpr_encode
@@ -278,6 +278,51 @@ def test_replay_expires_silent_aircraft_before_each_snapshot() -> None:
         on_snapshot=lambda now: counts.append(len(tracker.aircraft)),
     )
     assert counts == [1, 0, 0]  # at 1.0 s heard 0.9 s ago; gone by 2.0 s
+
+
+def test_progress_marks_keep_snapshots_coming_in_a_quiet_spell() -> None:
+    # Live, nothing may be heard for seconds; the demodulator's marks still move time on.
+    tracker = Tracker(expiry_s=1.5)
+    events = [
+        received(encode_all_call(ICAO), 0.2, nbits=56),
+        received(encode_all_call(ICAO), 0.9, nbits=56),
+        Progress(1.05),
+        Progress(2.1),
+        Progress(3.15),
+    ]
+    seen: list[tuple[float, int, int]] = []
+    replay(
+        events,
+        tracker,
+        interval_s=1.0,
+        on_snapshot=lambda now: seen.append((now, tracker.messages, len(tracker.aircraft))),
+    )
+    # Without an end_s it ends at the last mark; the aircraft expires on time.
+    assert seen == [(1.0, 2, 1), (2.0, 2, 1), (3.0, 2, 0), (3.15, 2, 0)]
+
+
+def test_progress_marks_change_no_snapshot() -> None:
+    times = [0.2, 0.9, 1.1, 1.15, 3.5, 3.6, 6.4]
+    marks = [0.5, 1.12, 1.2, 2.5, 5.0, 6.4, 7.3]  # each between the messages around it
+    messages = [received(encode_all_call(ICAO), t, nbits=56) for t in times]
+    events = sorted(
+        [*messages, *(Progress(t) for t in marks)],
+        key=lambda e: (e.t_s, isinstance(e, Demodulated)),  # a mark at t comes before t
+    )
+
+    def snapshots(items: list) -> list[tuple[float, int, int]]:
+        tracker = Tracker(expiry_s=2.0)
+        seen: list[tuple[float, int, int]] = []
+        replay(
+            items,
+            tracker,
+            interval_s=1.0,
+            end_s=7.3,
+            on_snapshot=lambda now: seen.append((now, tracker.messages, len(tracker.aircraft))),
+        )
+        return seen
+
+    assert snapshots(events) == snapshots(messages)
 
 
 # --- The receiver as a fallback reference ------------------------------------------

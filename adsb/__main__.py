@@ -13,6 +13,7 @@ then open http://127.0.0.1:8080/.
 
 import argparse
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
@@ -22,9 +23,10 @@ import numpy as np
 from adsb import demod
 from adsb.config import load_config
 from adsb.decode import decode_extended_squitter
-from adsb.io import SAMPLE_RATE_HZ, Chunk, read_chunks, write_iq_file
+from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
 from adsb.output import (
+    LiveMonitor,
     Pacer,
     aircraft_json,
     avr_line,
@@ -40,7 +42,7 @@ from adsb.tracker import Tracker, replay
 
 # --- the demodulator ------------------------------------------------------------
 
-Demodulator = Callable[[Iterable[Chunk], KnownAddresses], Iterator[demod.Demodulated]]
+Demodulator = Callable[..., Iterator[demod.Demodulated | demod.Progress]]
 
 
 def _demodulator(args: argparse.Namespace, command: str) -> Demodulator:
@@ -67,22 +69,50 @@ def _add_reference_flag(p: argparse.ArgumentParser) -> None:
     )
 
 
+# --- input ----------------------------------------------------------------------
+
+
+def _add_input(p: argparse.ArgumentParser) -> None:
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--ifile", type=Path, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
+    source.add_argument(
+        "--stdin",
+        action="store_true",
+        help="read the same raw I/Q from standard input, piped from rtl_sdr: "
+        "rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin",
+    )
+
+
+def _chunks(args: argparse.Namespace, command: str) -> Iterator[Chunk] | None:
+    """The input as chunks, or None (having said why) when the file is missing."""
+    if args.stdin:
+        return read_stream(sys.stdin.buffer)
+    if not args.ifile.is_file():
+        print(f"adsb {command}: no such file: {args.ifile}", file=sys.stderr)
+        return None
+    return read_chunks(args.ifile)
+
+
 # --- decode -------------------------------------------------------------------
 
 
 def _decode(args: argparse.Namespace) -> int:
-    if not args.ifile.is_file():
-        print(f"adsb decode: no such file: {args.ifile}", file=sys.stderr)
+    chunks = _chunks(args, "decode")
+    if chunks is None:
         return 1
     by_df: Counter[int] = Counter()
     corrected = 0
     demodulate = _demodulator(args, "decode")
-    for d in demodulate(read_chunks(args.ifile), KnownAddresses()):
-        print(avr_line(d.message))
-        if not args.raw:
-            print("  " + describe(d, decode_extended_squitter(d.message)))
-        by_df[d.message.df] += 1
-        corrected += d.message.corrected_bit is not None
+    try:
+        for d in demodulate(chunks, KnownAddresses()):
+            line = avr_line(d.message)
+            if not args.raw:
+                line += "\n  " + describe(d, decode_extended_squitter(d.message))
+            print(line, flush=args.stdin)  # live, each message as it comes
+            by_df[d.message.df] += 1
+            corrected += d.message.corrected_bit is not None
+    except KeyboardInterrupt:
+        pass  # Ctrl+C ends live decoding; the summary still follows
     counts = ", ".join(f"DF{df} {n}" for df, n in sorted(by_df.items()))
     total = sum(by_df.values())
     print(
@@ -93,9 +123,9 @@ def _decode(args: argparse.Namespace) -> int:
 
 
 def _add_decode(sub: argparse._SubParsersAction) -> None:
-    text = "Demodulate an IQ file and print AVR lines with decoded fields."
+    text = "Demodulate an IQ file (or standard input) and print AVR lines with decoded fields."
     p = sub.add_parser("decode", help=text, description=text)
-    p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
+    _add_input(p)
     p.add_argument("--raw", action="store_true", help="print only the AVR lines")
     _add_reference_flag(p)
     p.set_defaults(handler=_decode)
@@ -119,8 +149,8 @@ def _enable_ansi() -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    if not args.ifile.is_file():
-        print(f"adsb run: no such file: {args.ifile}", file=sys.stderr)
+    chunks = _chunks(args, "run")
+    if chunks is None:
         return 1
     try:
         config = load_config()
@@ -139,33 +169,51 @@ def _run(args: argparse.Namespace) -> int:
     if args.interactive:
         _enable_ansi()
     pacer = Pacer() if args.realtime else None
+    # Live, stream time is pinned to the wall clock: aircraft.json gets Unix time,
+    # and a monitor reports each minute and warns if decoding falls behind.
+    wall = WallClock() if args.stdin else None
+    monitor: LiveMonitor | None = None
+    last_s = 0.0
 
     def on_snapshot(now_s: float) -> None:
+        nonlocal monitor, last_s
+        last_s = now_s
         if pacer:
             pacer.wait_until(now_s)
+        epoch_s = 0.0
+        if wall:
+            epoch_s = wall.epoch_s if wall.epoch_s is not None else time.time()  # no data yet
         if args.json:
-            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s))
+            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s))
         if args.interactive:
             print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
+        if wall:
+            monitor = monitor or LiveMonitor(epoch_s)
+            for line in monitor.lines(tracker, now_s):
+                print(line, file=sys.stderr, flush=True)
 
-    end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ
-    messages = _demodulator(args, "run")(read_chunks(args.ifile), KnownAddresses())
-    replay(messages, tracker, interval_s=interval_s, end_s=end_s, on_snapshot=on_snapshot)
+    end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ if args.ifile else None
+    source = wall.watch(chunks) if wall else chunks
+    events = _demodulator(args, "run")(source, KnownAddresses(), progress=True)
+    try:
+        replay(events, tracker, interval_s=interval_s, end_s=end_s, on_snapshot=on_snapshot)
+    except KeyboardInterrupt:
+        pass  # Ctrl+C ends a live run; the last snapshot is at most a second old
     with_position = sum(a.position is not None for a in tracker.aircraft.values())
     print(
         f"adsb run: {tracker.messages} messages, {len(tracker.aircraft)} aircraft"
-        f" ({with_position} with a position) at the end of {end_s:.1f} s",
+        f" ({with_position} with a position) at the end of {last_s:.1f} s",
         file=sys.stderr,
     )
     return 0
 
 
 def _add_run(sub: argparse._SubParsersAction) -> None:
-    text = "Track aircraft from an IQ file and write aircraft.json."
+    text = "Track aircraft from an IQ file (or standard input) and write aircraft.json."
     p = sub.add_parser("run", help=text, description=text)
-    p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
+    _add_input(p)
     p.add_argument(
-        "--json", type=Path, metavar="DIR", help="write DIR/aircraft.json every second of file time"
+        "--json", type=Path, metavar="DIR", help="write DIR/aircraft.json every second of signal"
     )
     p.add_argument("--interactive", action="store_true", help="show a table of aircraft")
     p.add_argument(

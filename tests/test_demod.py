@@ -9,6 +9,7 @@ from adsb.bits import flip_bit
 from adsb.crc import remainder
 from adsb.demod import (
     Demodulated,
+    Progress,
     demodulate_chunks,
     estimate_carrier,
     fit_preamble_phase,
@@ -21,7 +22,7 @@ from adsb.demod import (
     slot_response,
 )
 from adsb.encode import encode_all_call
-from adsb.io import chunked
+from adsb.io import SAMPLE_RATE_HZ, chunked
 from adsb.message import KnownAddresses, check_message, from_hex
 from adsb.scenario import random_aircraft, schedule
 from adsb.synth import OVERSAMPLE, Transmission, amplitude_for_snr, render
@@ -303,3 +304,25 @@ def test_coherent_slicer_recovers_clean_bursts(offset_tenths: int, vector) -> No
     theta0, omega = estimate_carrier(x, 300, msg_nbits[1], phi, msg_nbits[0])
     raw, _, _ = slice_coherent(x, 300, msg_nbits[1], phi, amplitude, theta0, omega)
     assert raw == msg_nbits[0]
+
+
+# --- Progress marks, for live input --------------------------------------------------
+
+
+def test_progress_marks_follow_each_chunk() -> None:
+    samples, _ = signal([from_hex(v.msg_hex) for v in ALL_VECTORS] * 6, gap=337)
+    chunks = list(chunked([samples], 997))
+    items = list(demodulate_chunks(chunks, KnownAddresses(), progress=True))
+    marks = [i for i in items if isinstance(i, Progress)]
+    assert [m.t_s for m in marks] == [(c.start + c.end_owned) / SAMPLE_RATE_HZ for c in chunks]
+    # A mark promises that every message before it has been output, and none after.
+    previous, upcoming = 0.0, iter(m.t_s for m in marks)
+    next_mark = next(upcoming)
+    for item in items:
+        if isinstance(item, Progress):
+            previous, next_mark = item.t_s, next(upcoming, math.inf)
+        else:
+            assert previous <= item.t_s < next_mark
+    messages = [i for i in items if not isinstance(i, Progress)]
+    assert len(messages) == 30
+    assert messages == list(demodulate_chunks(chunks, KnownAddresses()))

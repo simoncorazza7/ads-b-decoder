@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -203,7 +204,7 @@ def synthetic_file(tmp_path: Path) -> Path:
 
 def test_decode_help_lists_its_options() -> None:
     out = run_cli("decode", "--help").stdout
-    assert "--ifile" in out and "--raw" in out and "--reference" in out
+    assert "--ifile" in out and "--stdin" in out and "--raw" in out and "--reference" in out
 
 
 def test_decode_needs_an_input_file() -> None:
@@ -264,7 +265,8 @@ def one_aircraft_file(tmp_path: Path) -> Path:
 
 def test_run_help_lists_its_options() -> None:
     out = run_cli("run", "--help").stdout
-    for flag in ("--ifile", "--json", "--interactive", "--receiver", "--reference", "--realtime"):
+    flags = ("--ifile", "--stdin", "--json", "--interactive", "--receiver", "--realtime")
+    for flag in (*flags, "--reference"):
         assert flag in out
 
 
@@ -344,6 +346,48 @@ def test_run_realtime_writes_the_same_json(tmp_path: Path) -> None:
         assert result.returncode == 0, result.stderr
         outputs.append((out_dir / "aircraft.json").read_text(encoding="utf-8"))
     assert outputs[0] == outputs[1]
+
+
+# --- live input: --stdin (M8) ------------------------------------------------------
+
+
+def run_cli_piped(path: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the CLI with the file's bytes on standard input, as from rtl_sdr."""
+    return subprocess.run(
+        [sys.executable, "-m", "adsb", *args],
+        input=path.read_bytes(),
+        capture_output=True,
+        timeout=120,
+    )
+
+
+def test_decode_from_stdin_prints_the_same(tmp_path: Path) -> None:
+    path = synthetic_file(tmp_path)
+    from_file = run_cli("decode", "--ifile", str(path), "--raw")
+    piped = run_cli_piped(path, "decode", "--stdin", "--raw")
+    assert piped.returncode == 0, piped.stderr
+    assert piped.stdout.decode().splitlines() == from_file.stdout.splitlines()
+
+
+def test_run_from_stdin_tracks_the_same_with_wall_clock_time(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    file_dir, live_dir = tmp_path / "file", tmp_path / "live"
+    assert run_cli("run", "--ifile", str(path), "--json", str(file_dir)).returncode == 0
+    started = time.time()
+    piped = run_cli_piped(path, "run", "--stdin", "--json", str(live_dir))
+    assert piped.returncode == 0, piped.stderr
+    from_file = json.loads((file_dir / "aircraft.json").read_text(encoding="utf-8"))
+    live = json.loads((live_dir / "aircraft.json").read_text(encoding="utf-8"))
+    assert live["aircraft"] == from_file["aircraft"]
+    assert live["messages"] == from_file["messages"]
+    assert started - 60 < live["now"] < time.time() + 60  # Unix time, not stream time
+
+
+@pytest.mark.parametrize("command", ["decode", "run"])
+def test_one_input_exactly(tmp_path: Path, command: str) -> None:
+    path = str(one_aircraft_file(tmp_path))
+    assert run_cli(command).returncode == 2
+    assert run_cli(command, "--ifile", path, "--stdin").returncode == 2
 
 
 # --- serve --------------------------------------------------------------------

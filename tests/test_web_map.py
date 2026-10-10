@@ -46,3 +46,9 @@ def test_page_holds_no_receiver_location() -> None:
     if receiver is not None:
         lat, lon = receiver
         assert str(lat) not in page() and str(lon) not in page()
+
+
+def test_page_tells_live_time_from_file_time() -> None:
+    # Live, "now" is Unix time (as readsb's is); replaying a file, it is time into the file.
+    text = page()
+    assert "data.now > 1e9" in text and "file time" in text

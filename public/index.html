@@ -204,10 +204,11 @@ function update(data) {
     map.fitBounds(L.latLngBounds(placed.map((a) => [a.lat, a.lon])).pad(0.2));
     state.viewSet = true;
   }
-  setStatus(
-    `${placed.length} on the map, ${data.aircraft.length} heard · ` +
-    `${data.messages} messages · file time ${data.now.toFixed(1)} s`
-  );
+  // Live input gives Unix time (as readsb does); a file replay gives time into the file.
+  const when = data.now > 1e9
+    ? new Date(data.now * 1000).toLocaleTimeString()
+    : `file time ${data.now.toFixed(1)} s`;
+  setStatus(`${placed.length} on the map, ${data.aircraft.length} heard · ${data.messages} messages · ${when}`);
 }
 
 async function tick() {
