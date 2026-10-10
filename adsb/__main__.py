@@ -257,19 +257,37 @@ def _synth(args: argparse.Namespace) -> int:
         source = f"from {args.messages}"
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    clipped = 0
+
+    def counting_clips(chunks: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+        # A byte holds floor(x) + 128, so only -128 <= x < 128 fits; the rest is clipped.
+        nonlocal clipped
+        for chunk in chunks:
+            re, im = chunk.real, chunk.imag
+            outside = (re < -128) | (re >= 128) | (im < -128) | (im >= 128)
+            clipped += int(np.count_nonzero(outside))
+            yield chunk
+
     chunks = render(
         [tx for tx, _ in plan],
         round(duration_s * SAMPLE_RATE_HZ),
         noise_rms=args.noise_rms,
         rng=rng,
     )
-    written = write_iq_file(args.out, chunks)
+    written = write_iq_file(args.out, counting_clips(chunks))
     truth_path = args.out.with_suffix(".truth.jsonl")
     write_truth(truth_path, [truth for _, truth in plan])
     print(
         f"wrote {args.out}: {written:,} samples ({written / SAMPLE_RATE_HZ:.1f} s),"
         f" {len(plan):,} messages {source}; truth in {truth_path}"
     )
+    if clipped:
+        print(
+            f"adsb synth: warning: {clipped:,} samples clipped at the 8-bit full scale"
+            f" (pulses of {amplitude:.0f} counts against 127.5). For a higher SNR without"
+            " clipping, lower --noise-rms instead of raising --snr.",
+            file=sys.stderr,
+        )
     return 0
 
 

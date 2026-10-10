@@ -142,6 +142,19 @@ def test_messages_mode_reads_hex_and_avr_lines(tmp_path: Path) -> None:
     assert len(read_iq_file(out)) > truth[-1].sample
 
 
+def test_synth_warns_when_pulses_clip_at_full_scale(tmp_path: Path) -> None:
+    # 35 dB over the default noise puts pulses beyond the 8-bit range (127.5 counts).
+    messages = tmp_path / "msgs.txt"
+    messages.write_text(IDENT_KLM1023.msg_hex + "\n", encoding="utf-8")
+    base = ["synth", "--messages", str(messages), "--seed", "1", "--out"]
+    loud = run_cli(*base, str(tmp_path / "loud.bin"), "--snr", "35")
+    assert loud.returncode == 0, loud.stderr
+    assert "clipped" in loud.stderr and "--noise-rms" in loud.stderr
+    quiet = run_cli(*base, str(tmp_path / "quiet.bin"), "--snr", "35", "--noise-rms", "1")
+    assert quiet.returncode == 0, quiet.stderr
+    assert "clipped" not in quiet.stderr
+
+
 def test_messages_mode_rejects_a_bad_line(tmp_path: Path) -> None:
     messages = tmp_path / "msgs.txt"
     messages.write_text("8D4840D6\n", encoding="utf-8")
