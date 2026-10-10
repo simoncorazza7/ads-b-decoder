@@ -75,7 +75,7 @@ DLAT_ODD = 360 / 59
 @dataclass(frozen=True)
 class AirbornePosition:
     tc: int
-    alt_baro_ft: int | None  # None if unavailable, Gillham-coded, or TC 20-22
+    alt_baro_ft: int | None  # None if unavailable, an invalid code, or TC 20-22
     cpr_odd: bool
     lat_cpr: int
     lon_cpr: int

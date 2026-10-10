@@ -5,19 +5,16 @@ supported type code arbitrary ME bits (reserved bits, unavailable fields and
 invalid characters included) and compare every field both decoders report.
 Known, deliberate differences are excluded by name, with the reason:
 
-- Gillham altitude (Q = 0): stretch goal 1; a strict xfail in test_altitude.py.
 - TC 20-22 height: the referees disagree on its units, so we don't decode it.
 - Reserved velocity subtypes: we return None, like dump1090-fa.
 """
 
 import pyModeS
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from adsb.bits import me_bits
 from adsb.decode import decode_extended_squitter
-from adsb.decode.altitude import Q_BIT
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
 from adsb.decode.velocity import AirVelocity, GroundVelocity
@@ -54,8 +51,6 @@ def test_identification(tc: int, rest: int) -> None:
 def test_barometric_position(tc: int, rest: int) -> None:
     ours, theirs = both_decode(tc, rest)
     assert isinstance(ours, AirbornePosition)
-    altitude_field = me_bits(encode_extended_squitter(0, (tc << 51) | rest), 9, 20)
-    assume(altitude_field == 0 or altitude_field & Q_BIT)  # Gillham: stretch goal 1
     assert ours.tc == theirs["typecode"]
     assert ours.alt_baro_ft == theirs["altitude"]
     assert (int(ours.cpr_odd), ours.lat_cpr, ours.lon_cpr) == (

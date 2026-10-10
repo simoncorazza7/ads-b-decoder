@@ -43,9 +43,16 @@ def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
 
 
 def airborne_position_me(
-    lat: float, lon: float, alt_ft: float | None, *, odd: bool, tc: int = 11
+    lat: float,
+    lon: float,
+    alt_ft: float | None,
+    *,
+    odd: bool,
+    tc: int = 11,
+    gillham: bool = False,
 ) -> int:
-    """Return the ME field of an airborne position message with barometric altitude.
+    """Return the ME field of an airborne position message with barometric altitude,
+    in 25 ft steps, or with gillham=True in Gillham code (100 ft steps).
 
     T, surveillance status and NIC-B are left 0. TC 20-22 (GNSS height) is not
     encoded, because we don't decode that height either.
@@ -55,7 +62,7 @@ def airborne_position_me(
     lat_cpr, lon_cpr = cpr_encode(lat, lon, odd=odd)
     return (
         put_me_bits(tc, 1, 5)
-        | put_me_bits(encode_ac12(alt_ft), 9, 20)
+        | put_me_bits(encode_ac12(alt_ft, gillham=gillham), 9, 20)
         | put_me_bits(int(odd), 22, 22)
         | put_me_bits(lat_cpr, 23, 39)
         | put_me_bits(lon_cpr, 40, 56)

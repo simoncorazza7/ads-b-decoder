@@ -1,4 +1,4 @@
-"""The 12-bit altitude field (Q = 1; Gillham is stretch goal 1)."""
+"""The 12-bit altitude field: Q = 1 (25 ft steps) and Gillham code (Q = 0, 100 ft steps)."""
 
 import pyModeS
 import pytest
@@ -6,10 +6,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from adsb.bits import me_bits, put_me_bits
+from adsb.decode import decode_extended_squitter
 from adsb.decode.altitude import Q_BIT, decode_ac12
+from adsb.decode.position import AirbornePosition
 from adsb.encode import encode_extended_squitter
 from adsb.encode.altitude import encode_ac12
-from adsb.message import to_hex
+from adsb.encode.position import airborne_position_me
+from adsb.message import check_message, to_hex
 from tests.vectors import POS_EVEN, POS_ODD, PositionVector
 
 Q1_FIELDS = [f for f in range(1 << 12) if f & Q_BIT]
@@ -51,14 +54,28 @@ def test_every_q1_field_matches_referee() -> None:
     assert mismatches == []
 
 
-def test_gillham_fields_are_not_decoded_yet() -> None:
-    assert all(decode_ac12(f) is None for f in GILLHAM_FIELDS)
-
-
-@pytest.mark.xfail(strict=True, reason="Gillham altitude (Q = 0) is stretch goal 1")
 def test_every_gillham_field_matches_referee() -> None:
+    # All 2,047 nonzero Q = 0 fields, invalid codes (None) included.
     mismatches = [f for f in GILLHAM_FIELDS if decode_ac12(f) != referee_altitude(f)]
     assert mismatches == []
+
+
+def field_with(*positions: int) -> int:
+    """A 12-bit field with ones at these bit positions (1 = most significant)."""
+    return sum(1 << (12 - p) for p in positions)
+
+
+def test_gillham_zero_feet() -> None:
+    # 0 ft is 13 hundred-foot steps above -1300 ft: 500 ft count 2 (Gray 011, so
+    # B2 and B4) and 100 ft count 3 (Gray 010, so C2). C2 is field bit 3, B2 bit 9,
+    # B4 bit 11.
+    assert decode_ac12(field_with(3, 9, 11)) == 0
+
+
+def test_gillham_100_ft_codes_0_5_and_6_are_invalid() -> None:
+    # C1 C2 C4 all zero (count 0) is never sent; nor are Gray 111 (5) and 101 (6).
+    for c_bits in [(), (1, 3, 5), (1, 5)]:
+        assert decode_ac12(field_with(*c_bits, 9, 11)) is None
 
 
 # --- Encoding -------------------------------------------------------------
@@ -87,9 +104,54 @@ def test_pymodes_decodes_our_encoding(n: int) -> None:
 
 def test_none_encodes_as_unavailable() -> None:
     assert encode_ac12(None) == 0
+    assert encode_ac12(None, gillham=True) == 0
+
+
+GILLHAM_ALTITUDES = range(-1200, 126_701, 100)
+
+
+def test_gillham_round_trip_at_every_100_ft() -> None:
+    for alt_ft in GILLHAM_ALTITUDES:
+        field = encode_ac12(alt_ft, gillham=True)
+        assert not field & Q_BIT
+        assert decode_ac12(field) == alt_ft
+
+
+def test_neighbouring_gillham_altitudes_differ_in_one_bit() -> None:
+    # Why the code exists: an altimeter's encoder read part-way between two
+    # steps can only be one step out, never wildly wrong.
+    fields = [encode_ac12(alt_ft, gillham=True) for alt_ft in GILLHAM_ALTITUDES]
+    assert all(bin(a ^ b).count("1") == 1 for a, b in zip(fields, fields[1:], strict=False))
+
+
+def test_pymodes_decodes_our_gillham_encoding() -> None:
+    wrong = [a for a in GILLHAM_ALTITUDES if referee_altitude(encode_ac12(a, gillham=True)) != a]
+    assert wrong == []
+
+
+@given(st.floats(-1249, 126_749))
+def test_gillham_encoding_rounds_to_the_nearest_100_ft(alt_ft: float) -> None:
+    decoded = decode_ac12(encode_ac12(alt_ft, gillham=True))
+    assert decoded is not None
+    assert abs(decoded - alt_ft) <= 50
 
 
 @pytest.mark.parametrize("alt_ft", [-1013, 50188, float("nan"), float("inf")])
 def test_encoder_rejects_unrepresentable_altitude(alt_ft: float) -> None:
     with pytest.raises(ValueError):
         encode_ac12(alt_ft)
+
+
+@pytest.mark.parametrize("alt_ft", [-1251, 126_751, float("nan"), float("inf")])
+def test_gillham_encoder_rejects_unrepresentable_altitude(alt_ft: float) -> None:
+    with pytest.raises(ValueError):
+        encode_ac12(alt_ft, gillham=True)
+
+
+def test_a_gillham_position_message_decodes_end_to_end() -> None:
+    me = airborne_position_me(52.3, 4.8, 36_100, odd=False, gillham=True)
+    msg = encode_extended_squitter(0x4840D6, me)
+    payload = decode_extended_squitter(check_message(msg, 112, frozenset()))
+    assert isinstance(payload, AirbornePosition)
+    assert payload.alt_baro_ft == 36_100
+    assert pyModeS.decode(to_hex(msg, 112))["altitude"] == 36_100

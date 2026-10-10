@@ -172,7 +172,9 @@ If anything here disagrees with the references, the references win. They are:
 **Altitude (12-bit field).** Bit 8 of the field is Q.
 
 - If Q = 1, delete it and read the remaining 11 bits as N. Altitude = `25*N - 1000` ft.
-- If Q = 0, the altitude is Gillham-coded in 100 ft steps. Do this case last, and check it against pyModeS.
+- If Q = 0, the altitude is Gillham-coded in 100 ft steps: a Gray-coded 500 ft count (D2 D4 A1 A2 A4 B1 B2 B4)
+  and a 100 ft count (C1 C2 C4) that runs down when the 500 ft count is odd; altitude = 500 n500 + 100 n100
+  - 1300 ft. `adsb/decode/altitude.py` explains it; all 2,048 Q = 0 fields match pyModeS.
 - All zeros means unavailable.
 
 **CPR (airborne).** These formulas were checked against pyModeS on 3,000 random positions across all four hemispheres. `mod` means floor modulo (Python `%`), never C's `fmod`; the difference matters for negative coordinates.
@@ -408,7 +410,7 @@ Done when:
 
 ### Stretch goals, in rough priority
 
-1. Gillham altitude.
+1. Gillham altitude. (Done 2026-10-10: decoder and encoder, `adsb/decode/altitude.py`.)
 2. DF4/5/20/21 address/parity and 13-bit altitude.
 3. TC 28, 29 and 31.
 4. Comm-B BDS 4,0, 5,0 and 6,0 inference, for wind and temperature from aircraft (see the Riddle).
