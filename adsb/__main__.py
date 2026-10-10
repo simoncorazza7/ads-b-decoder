@@ -20,13 +20,14 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
 import numpy as np
 
-from adsb import demod
+from adsb import demod, rtlsdr
 from adsb.config import load_config
 from adsb.coverage import RangeOutline
 from adsb.decode import Payload, decode_message
@@ -92,38 +93,90 @@ def _add_input(p: argparse.ArgumentParser) -> None:
         help="read the same raw I/Q from standard input, piped from rtl_sdr: "
         "rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin",
     )
+    source.add_argument(
+        "--rtlsdr",
+        action="store_true",
+        help="read an RTL-SDR dongle directly (needs pip install -e .[sdr] and librtlsdr)",
+    )
+    dongle = p.add_argument_group("RTL-SDR, with --rtlsdr")
+    dongle.add_argument(
+        "--gain",
+        type=_gain,
+        default="max",
+        help='tuner gain in dB, "max" (the default, as dump1090) or "auto"',
+    )
+    dongle.add_argument(
+        "--ppm", type=int, default=0, help="the dongle's frequency error in ppm (default 0)"
+    )
+    dongle.add_argument(
+        "--device-index", type=int, default=0, help="which dongle, if there are several (default 0)"
+    )
 
 
-def _chunks(args: argparse.Namespace, command: str) -> Iterator[Chunk] | None:
-    """The input as chunks, or None (having said why) when the file is missing."""
+def _gain(text: str) -> float | str:
+    if text in ("max", "auto"):
+        return text
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'decibels, "max" or "auto", not {text!r}') from None
+
+
+@dataclass
+class _Input:
+    """Where the samples come from."""
+
+    chunks: Iterator[Chunk]
+    live: bool  # arriving as they are received (stdin or the dongle): wall-clock time
+    dropped_blocks: Callable[[], int] | None = None  # the dongle's, when read directly
+
+    def close(self) -> None:
+        """Stop reading (for the dongle: cancel its reads and close it)."""
+        close = getattr(self.chunks, "close", None)
+        if close is not None:
+            close()
+
+
+def _input(args: argparse.Namespace, command: str) -> _Input | None:
+    """The input, or None (having said why) when it can't be opened."""
     if args.stdin:
-        return read_stream(sys.stdin.buffer)
+        return _Input(read_stream(sys.stdin.buffer), live=True)
+    if args.rtlsdr:
+        settings = rtlsdr.Settings(args.device_index, args.gain, args.ppm)
+        try:
+            receiver = rtlsdr.Receiver(rtlsdr.open_device(settings))
+        except rtlsdr.RtlSdrError as error:
+            print(f"adsb {command}: {error}", file=sys.stderr)
+            return None
+        return _Input(receiver.chunks(), live=True, dropped_blocks=lambda: receiver.dropped_blocks)
     if not args.ifile.is_file():
         print(f"adsb {command}: no such file: {args.ifile}", file=sys.stderr)
         return None
-    return read_chunks(args.ifile)
+    return _Input(read_chunks(args.ifile), live=False)
 
 
 # --- decode -------------------------------------------------------------------
 
 
 def _decode(args: argparse.Namespace) -> int:
-    chunks = _chunks(args, "decode")
-    if chunks is None:
+    source = _input(args, "decode")
+    if source is None:
         return 1
     by_df: Counter[int] = Counter()
     corrected = 0
     demodulate = _demodulator(args, "decode")
     try:
-        for d in demodulate(chunks, KnownAddresses()):
+        for d in demodulate(source.chunks, KnownAddresses()):
             line = avr_line(d.message)
             if not args.raw:
                 line += "\n  " + describe(d, decode_message(d.message))
-            print(line, flush=args.stdin)  # live, each message as it comes
+            print(line, flush=source.live)  # live, each message as it comes
             by_df[d.message.df] += 1
             corrected += d.message.corrected_bit is not None
     except KeyboardInterrupt:
         pass  # Ctrl+C ends live decoding; the summary still follows
+    finally:
+        source.close()
     counts = ", ".join(f"DF{df} {n}" for df, n in sorted(by_df.items()))
     total = sum(by_df.values())
     print(
@@ -166,11 +219,12 @@ def _run(args: argparse.Namespace) -> int:
     if args.wall_clock and args.ifile and not args.realtime:
         print("adsb run: --wall-clock needs --realtime", file=sys.stderr)
         return 2
-    chunks = _chunks(args, "run")
-    if chunks is None:
-        return 1
     sbs = _SbsOutput.open(args)
     if sbs is None:
+        return 1
+    source = _input(args, "run")  # last, so nothing can fail with the dongle left open
+    if source is None:
+        sbs.close()
         return 1
     try:
         config = load_config()
@@ -193,7 +247,7 @@ def _run(args: argparse.Namespace) -> int:
     started_s = time.time()  # with --realtime, file time 0 is pinned to this moment
     # Live, stream time is pinned to the wall clock: aircraft.json gets Unix time,
     # and a monitor reports each minute and warns if decoding falls behind.
-    wall = WallClock() if args.stdin else None
+    wall = WallClock() if source.live else None
     monitor: LiveMonitor | None = None
     last_s = 0.0
 
@@ -233,13 +287,13 @@ def _run(args: argparse.Namespace) -> int:
         if args.interactive:
             print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
         if wall:
-            monitor = monitor or LiveMonitor(epoch_s())
+            monitor = monitor or LiveMonitor(epoch_s(), dropped_blocks=source.dropped_blocks)
             for line in monitor.lines(tracker, now_s):
                 print(line, file=sys.stderr, flush=True)
 
     end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ if args.ifile else None
-    source = wall.watch(chunks) if wall else chunks
-    events = _demodulator(args, "run")(source, KnownAddresses(), progress=True)
+    chunks = wall.watch(source.chunks) if wall else source.chunks
+    events = _demodulator(args, "run")(chunks, KnownAddresses(), progress=True)
     try:
         replay(
             events,
@@ -253,6 +307,7 @@ def _run(args: argparse.Namespace) -> int:
         pass  # Ctrl+C ends a live run; the last snapshot is at most a second old
     finally:
         sbs.close()
+        source.close()
     with_position = sum(a.position is not None for a in tracker.aircraft.values())
     print(
         f"adsb run: {tracker.messages} messages, {len(tracker.aircraft)} aircraft"

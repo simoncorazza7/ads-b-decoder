@@ -13,12 +13,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from adsb import rtlsdr
+from adsb.__main__ import main
 from adsb.encode import encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
 from adsb.encode.velocity import ground_velocity_me
 from adsb.io import read_iq_file
+from adsb.rtlsdr import Settings
 from adsb.scenario import read_truth
+from tests.test_rtlsdr import FakeRtlSdr
 from tests.vectors import ALL_VECTORS, DF11_ACQ, DF11_IID, IDENT_KLM1023, POS_EVEN
 
 SUBCOMMANDS = ["decode", "run", "synth", "serve"]
@@ -659,3 +663,62 @@ def test_run_wall_clock_needs_realtime(tmp_path: Path) -> None:
     result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), "--wall-clock")
     assert result.returncode == 2
     assert "--realtime" in result.stderr
+
+
+# --- Straight from an RTL-SDR (M8, optional), with a fake dongle ---------------------
+# These run `main` in this process with adsb.rtlsdr.open_device replaced, so no test
+# ever opens a real dongle, even with one plugged in.
+
+
+def test_run_help_lists_the_rtlsdr_options() -> None:
+    out = run_cli("run", "--help").stdout
+    for flag in ("--rtlsdr", "--gain", "--ppm", "--device-index"):
+        assert flag in out
+
+
+def test_a_gain_is_decibels_max_or_auto() -> None:
+    # Refused while parsing, before anything is opened.
+    assert run_cli("run", "--rtlsdr", "--gain", "loud").returncode == 2
+
+
+def test_decode_from_the_dongle_prints_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = synthetic_file(tmp_path)
+    monkeypatch.setattr(rtlsdr, "open_device", lambda settings: FakeRtlSdr(data=path.read_bytes()))
+    assert main(["decode", "--ifile", str(path), "--raw"]) == 0
+    from_file = capsys.readouterr().out
+    assert main(["decode", "--rtlsdr", "--raw"]) == 0
+    assert capsys.readouterr().out == from_file
+
+
+def test_run_from_the_dongle_tracks_the_same_with_wall_clock_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = one_aircraft_file(tmp_path)
+    opened: list[Settings] = []
+
+    def open_device(settings: Settings) -> FakeRtlSdr:
+        opened.append(settings)
+        return FakeRtlSdr(settings.device_index, data=path.read_bytes())
+
+    monkeypatch.setattr(rtlsdr, "open_device", open_device)
+    file_dir, live_dir = tmp_path / "file", tmp_path / "live"
+    common = ["--receiver", RECEIVER]
+    assert main(["run", "--ifile", str(path), "--json", str(file_dir), *common]) == 0
+    started = time.time()
+    dongle = ["--rtlsdr", "--gain", "40.2", "--ppm", "-3", "--device-index", "1"]
+    assert main(["run", *dongle, "--json", str(live_dir), *common]) == 0
+    assert opened == [Settings(device_index=1, gain=40.2, ppm=-3)]
+    from_file = json.loads((file_dir / "aircraft.json").read_text(encoding="utf-8"))
+    live = json.loads((live_dir / "aircraft.json").read_text(encoding="utf-8"))
+    assert live["aircraft"] == from_file["aircraft"]
+    assert started - 60 < live["now"] < time.time() + 60  # Unix time, not stream time
+
+
+def test_run_says_what_to_install_without_pyrtlsdr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "rtlsdr", None)  # as if not installed
+    assert main(["run", "--rtlsdr"]) == 1
+    assert "pip install -e .[sdr]" in capsys.readouterr().err

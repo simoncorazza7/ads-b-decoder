@@ -372,6 +372,9 @@ class LiveMonitor:
     arrived at about epoch_s + t. When the wall clock is well past that, samples
     are queueing in the pipe; once it is full, rtl_sdr starts dropping them.
     The warning repeats at most once per `every_s` of wall-clock time.
+
+    Reading the dongle directly (adsb/rtlsdr.py), dropped_blocks gives the blocks
+    of samples dropped so far, and each status line says how many in its minute.
     """
 
     epoch_s: float
@@ -379,8 +382,10 @@ class LiveMonitor:
     behind_warn_s: float = 5.0
     clock: Callable[[], float] = time.time
     memory_mb: Callable[[], float | None] = process_memory_mb
+    dropped_blocks: Callable[[], int] | None = None
     _next_report_s: float = field(init=False)
     _messages_then: int = field(default=0, init=False)
+    _dropped_then: int = field(default=0, init=False)
     _warned_at: float = field(default=-math.inf, init=False)
 
     def __post_init__(self) -> None:
@@ -401,12 +406,17 @@ class LiveMonitor:
             stamp = time.strftime("%H:%M:%S", time.localtime(self.epoch_s + now_s))
             placed = sum(a.position is not None for a in tracker.aircraft.values())
             memory = self.memory_mb()
-            out.append(
+            line = (
                 f"adsb run: {stamp} {tracker.messages - self._messages_then} messages in the"
                 f" last {self.every_s:.0f} s, {len(tracker.aircraft)} aircraft"
                 f" ({placed} with a position), {behind:.1f} s behind"
                 + (f", {memory:.0f} MB in use" if memory is not None else "")
             )
+            if self.dropped_blocks is not None:
+                dropped = self.dropped_blocks()
+                line += f", {dropped - self._dropped_then} blocks dropped"
+                self._dropped_then = dropped
+            out.append(line)
             self._messages_then = tracker.messages
             while self._next_report_s <= now_s:
                 self._next_report_s += self.every_s

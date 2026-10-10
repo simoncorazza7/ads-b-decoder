@@ -43,6 +43,7 @@ Planned CLI (keep this list in sync as commands are built):
 py -3.14 -m venv .venv                              # macOS/Linux: python3 -m venv .venv
 .venv\Scripts\activate                              # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev,fast]"                        # fast = Numba, for the M6 fast path
+pip install -e ".[sdr]"                             # sdr = pyrtlsdr, for --rtlsdr (M8); also needs librtlsdr
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
 ruff check .
@@ -59,11 +60,13 @@ python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or
 python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
 python -m adsb serve --host 0.0.0.0                 # the same to the network, e.g. an LED display (docs/led_display.md)
 rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
+python -m adsb run --rtlsdr --json public/data     # live, straight from the dongle (--gain, --ppm, --device-index)
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
 python docs/dump1090_evidence.py                    # M3/M4 evidence against dump1090 (it says what to run in WSL)
 python docs/m8_soak.py                              # M8 soak: an hour of signal through `run --stdin` (~10 min on mains)
+python docs/m8_live.py                              # M8 criterion: the live hour from the dongle, writes docs/m8_live.md
 python docs/range_plot.py                           # polar range plot: synthetic demo, or --from public/data/range.json
 ```
 
@@ -73,7 +76,8 @@ python docs/range_plot.py                           # polar range plot: syntheti
 adsb/
   __main__.py     CLI: decode | run | synth | serve
   config.py       loads config.toml, overlaid by config.local.toml (receiver location)
-  io.py           IQ byte format and sources (file, stdin, later RTL-SDR); chunking with overlap
+  io.py           IQ byte format and sources (file, stdin); chunking with overlap
+  rtlsdr.py       the dongle via pyrtlsdr (optional): tuning, asynchronous reads, dropped blocks
   demod.py        magnitude, noise floor, preamble detection, bit slicing, RSSI (the reference)
   demod_fast.py   demod.py's decisions, faster: retries precomputed on a thread pool (default)
   demod_kernels.py  Numba kernels for demod_fast.py (the optional "fast" extra)
@@ -419,7 +423,11 @@ Built before the hardware (2026-10-10): `--stdin` for `run` and `decode`, giving
 and tracks as `--ifile`; stream time pinned to the wall clock, so live `aircraft.json` has Unix time;
 snapshots that keep coming when nothing is heard (the demodulators' progress marks); a status line
 each minute, with memory use, and a warning if decoding falls behind. `docs/m8_soak.md` pipes an
-hour of signal through it. Still to do with the dongle: the live hour, and pyrtlsdr if wanted.
+hour of signal through it. Then `--rtlsdr` (`adsb/rtlsdr.py`): the dongle read directly through
+pyrtlsdr, at maximum gain unless told otherwise, with no pipe; tested with a fake dongle that
+must give the same messages as the file. `docs/m8_live.py` runs the live hour and judges it: no
+crash, every minute reported with messages, and no minute below a quarter of the median.
+Still to do with the dongle: run it.
 
 Done when:
 - [ ] It runs live for an hour without crashing, with a steady message rate.

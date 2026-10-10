@@ -300,6 +300,23 @@ def test_live_monitor_reports_memory_in_use() -> None:
     assert line.endswith(", 123 MB in use")
 
 
+def test_live_monitor_reports_blocks_the_dongle_dropped() -> None:
+    # Reading the RTL-SDR directly (adsb/rtlsdr.py), blocks are dropped if decoding lags.
+    clock = FakeClock(1060.0)
+    dropped = iter([3, 3])
+    monitor = LiveMonitor(
+        epoch_s=1000.0,
+        clock=clock.now,
+        memory_mb=lambda: 123.4,
+        dropped_blocks=lambda: next(dropped),
+    )
+    (line,) = monitor.lines(Tracker(), 60.0)
+    assert line.endswith(", 123 MB in use, 3 blocks dropped")
+    clock.t = 1120.0
+    (line,) = monitor.lines(Tracker(), 120.0)
+    assert line.endswith(", 0 blocks dropped")  # in the last minute, like the messages
+
+
 def test_process_memory_is_measured_where_it_can_be() -> None:
     memory = process_memory_mb()
     if sys.platform == "win32" or Path("/proc/self/status").is_file():
