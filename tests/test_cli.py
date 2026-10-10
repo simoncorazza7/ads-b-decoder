@@ -197,7 +197,7 @@ def synthetic_file(tmp_path: Path) -> Path:
 
 def test_decode_help_lists_its_options() -> None:
     out = run_cli("decode", "--help").stdout
-    assert "--ifile" in out and "--raw" in out
+    assert "--ifile" in out and "--raw" in out and "--reference" in out
 
 
 def test_decode_needs_an_input_file() -> None:
@@ -217,6 +217,15 @@ def test_decode_adds_a_summary_line_per_message(tmp_path: Path) -> None:
     assert lines[0::2] == [f"*{h};" for h in DECODE_MESSAGES]
     assert "ident KLM1023" in lines[1]
     assert all(line.startswith("  t=") for line in lines[1::2])
+
+
+def test_decode_with_the_reference_demodulator_prints_the_same(tmp_path: Path) -> None:
+    path = str(synthetic_file(tmp_path))
+    fast = run_cli("decode", "--ifile", path)
+    reference = run_cli("decode", "--ifile", path, "--reference")
+    assert reference.returncode == 0, reference.stderr
+    assert reference.stdout == fast.stdout
+    assert reference.stderr == fast.stderr
 
 
 def test_decode_reports_a_missing_file(tmp_path: Path) -> None:
@@ -249,7 +258,7 @@ def one_aircraft_file(tmp_path: Path) -> Path:
 
 def test_run_help_lists_its_options() -> None:
     out = run_cli("run", "--help").stdout
-    for flag in ("--ifile", "--json", "--interactive", "--receiver"):
+    for flag in ("--ifile", "--json", "--interactive", "--receiver", "--reference"):
         assert flag in out
 
 
@@ -283,6 +292,17 @@ def test_run_interactive_prints_the_table(tmp_path: Path) -> None:
 def test_run_accepts_a_receiver(tmp_path: Path) -> None:
     args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--receiver", RECEIVER]
     assert run_cli(*args).returncode == 0
+
+
+def test_run_with_the_reference_demodulator_writes_the_same_json(tmp_path: Path) -> None:
+    path = str(one_aircraft_file(tmp_path))
+    outputs = []
+    for extra in ([], ["--reference"]):
+        out_dir = tmp_path / f"json{len(outputs)}"
+        result = run_cli("run", "--ifile", path, "--json", str(out_dir), *extra)
+        assert result.returncode == 0, result.stderr
+        outputs.append((out_dir / "aircraft.json").read_text(encoding="utf-8"))
+    assert outputs[0] == outputs[1]
 
 
 def test_run_reports_a_missing_file(tmp_path: Path) -> None:

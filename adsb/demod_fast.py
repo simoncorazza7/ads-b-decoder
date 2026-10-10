@@ -7,9 +7,11 @@ organised, never what is computed.
 
 - Per chunk, the half-sample interpolation and the preamble test (antirez's
   comparisons, the quiet gaps, the noise gate) run as compiled kernels
-  (demod_kernels.py), with the reference's arithmetic in its order: float64 for
-  the preamble, complex64 tap by tap for the interpolation. So no comparison can
-  tip differently, and only the few positions that pass are visited.
+  (demod_kernels.py) over blocks of samples on a pool of threads, with the
+  reference's arithmetic in its order: float64 for the preamble, complex64 tap
+  by tap for the interpolation. So no comparison can tip differently, and only
+  the few positions that pass are visited. The noise floor (a median) is found
+  by selection rather than a partial sort, giving the same value.
 - The expensive part of demod._try_message is its retries: a phase fit, then up
   to three slicings, two of them after a carrier estimate. What they produce
   depends only on the chunk's samples, where the retry starts and the length it

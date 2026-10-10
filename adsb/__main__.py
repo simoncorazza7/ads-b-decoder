@@ -7,15 +7,15 @@ never advertises options that do nothing yet.
 import argparse
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
 
+from adsb import demod
 from adsb.config import load_config
 from adsb.decode import decode_extended_squitter
-from adsb.demod import demodulate_chunks
-from adsb.io import SAMPLE_RATE_HZ, read_chunks, write_iq_file
+from adsb.io import SAMPLE_RATE_HZ, Chunk, read_chunks, write_iq_file
 from adsb.message import KnownAddresses, from_hex
 from adsb.output import aircraft_json, avr_line, describe, render_table, write_json_atomic
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
@@ -33,6 +33,35 @@ def _not_implemented(name: str, milestone: str) -> Handler:
     return handler
 
 
+# --- the demodulator ------------------------------------------------------------
+
+Demodulator = Callable[[Iterable[Chunk], KnownAddresses], Iterator[demod.Demodulated]]
+
+
+def _demodulator(args: argparse.Namespace, command: str) -> Demodulator:
+    """The fast demodulator (the default), or with --reference the readable one in
+    adsb/demod.py. Both give exactly the same messages; the fast one needs Numba."""
+    if not args.reference:
+        from adsb import demod_fast, demod_kernels
+
+        if demod_kernels.COMPILED:
+            return demod_fast.demodulate_chunks
+        print(
+            f"adsb {command}: Numba is not installed (pip install -e .[fast]), "
+            "so using the slower reference demodulator",
+            file=sys.stderr,
+        )
+    return demod.demodulate_chunks
+
+
+def _add_reference_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--reference",
+        action="store_true",
+        help="use the reference demodulator (adsb/demod.py): the same messages, far slower",
+    )
+
+
 # --- decode -------------------------------------------------------------------
 
 
@@ -42,7 +71,8 @@ def _decode(args: argparse.Namespace) -> int:
         return 1
     by_df: Counter[int] = Counter()
     corrected = 0
-    for d in demodulate_chunks(read_chunks(args.ifile), KnownAddresses()):
+    demodulate = _demodulator(args, "decode")
+    for d in demodulate(read_chunks(args.ifile), KnownAddresses()):
         print(avr_line(d.message))
         if not args.raw:
             print("  " + describe(d, decode_extended_squitter(d.message)))
@@ -62,6 +92,7 @@ def _add_decode(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("decode", help=text, description=text)
     p.add_argument("--ifile", type=Path, required=True, help="RTL-SDR raw file (uint8 I/Q, 2 MS/s)")
     p.add_argument("--raw", action="store_true", help="print only the AVR lines")
+    _add_reference_flag(p)
     p.set_defaults(handler=_decode)
 
 
@@ -109,7 +140,7 @@ def _run(args: argparse.Namespace) -> int:
             print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
 
     end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ
-    messages = demodulate_chunks(read_chunks(args.ifile), KnownAddresses())
+    messages = _demodulator(args, "run")(read_chunks(args.ifile), KnownAddresses())
     replay(messages, tracker, interval_s=interval_s, end_s=end_s, on_snapshot=on_snapshot)
     with_position = sum(a.position is not None for a in tracker.aircraft.values())
     print(
@@ -134,6 +165,7 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         metavar="LAT,LON",
         help="receiver location for the range check (default: config.local.toml)",
     )
+    _add_reference_flag(p)
     p.set_defaults(handler=_run)
 
 

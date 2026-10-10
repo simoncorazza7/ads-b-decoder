@@ -10,11 +10,19 @@ from a fixed seed: 20 aircraft for 60 s at 15 dB, CLAUDE.md's example settings.
 The reference demodulator is timed on its first REFERENCE_SECONDS only, because
 on the whole minute it would take the better part of an hour.
 
+The fast path is warmed up first on the recording's first WARM_UP_SECONDS:
+that loads Numba's compiled kernels from its cache (or compiles them, the very
+first time) and fills the weight tables. Those are one-off costs at start-up,
+reported separately; the table shows the steady rate. A laptop on battery may
+run at a fraction of its speed, so benchmark on mains power.
+
 M6 is done when the fast path reaches 3x real time: 6 MS/s.
 """
 
 import cProfile
+import functools
 import io
+import os
 import platform
 import pstats
 import sys
@@ -37,6 +45,7 @@ RECORDING = ROOT / "data" / "bench60.bin"
 TEST_RECEIVER = (52.0, 4.5)  # a public test location
 AIRCRAFT, SECONDS, SNR_DB, NOISE_RMS, SEED = 20, 60.0, 15.0, 5.0, 60
 REFERENCE_SECONDS = 2.0
+WARM_UP_SECONDS = 2.0
 TARGET_SAMPLES_PER_S = 3 * SAMPLE_RATE_HZ
 
 Demodulator = Callable[[Iterable[Chunk], KnownAddresses], Iterator]
@@ -87,9 +96,15 @@ def main() -> None:
     except ImportError:
         fast_demodulate = None
     if fast_demodulate is not None:
-        fast_s, fast_messages = timed(fast_demodulate, total)
-        results.append(("fast (adsb/demod_fast.py)", total, fast_s, fast_messages))
-        print(f"fast: {total / fast_s:,.0f} samples/s", flush=True)
+        warm_up_s, _ = timed(fast_demodulate, round(WARM_UP_SECONDS * SAMPLE_RATE_HZ))
+        print(f"fast: warmed up in {warm_up_s:.1f} s", flush=True)
+        for threads in (1, os.cpu_count() or 1):
+            fast_s, fast_messages = timed(
+                functools.partial(fast_demodulate, threads=threads), total
+            )
+            name = f"fast (adsb/demod_fast.py), {threads} thread{'s' * (threads > 1)}"
+            results.append((name, total, fast_s, fast_messages))
+            print(f"{name}: {total / fast_s:,.0f} samples/s", flush=True)
         if "--profile" in sys.argv:
             profile = cProfile.Profile()
             profile.enable()
@@ -116,6 +131,16 @@ def main() -> None:
             f"{rate / SAMPLE_RATE_HZ:.2f} | {messages:,} |"
         )
     lines += ["", f"Target: {TARGET_SAMPLES_PER_S:,} samples/s (3x real time).", ""]
+    if fast_demodulate is not None:
+        lines += [
+            f"The fast path was first warmed up on the recording's first {WARM_UP_SECONDS:.0f} s "
+            f"({warm_up_s:.1f} s: loading compiled kernels and filling weight tables).",
+            "",
+            "Measured on mains power. On battery the same laptop runs far slower: on",
+            "2026-10-09 the reference managed about 35,000 samples/s and the fast path",
+            "about 2.8 MS/s.",
+            "",
+        ]
     (Path(__file__).resolve().parent / "m6_benchmark.md").write_text(
         "\n".join(lines), encoding="utf-8", newline="\n"
     )

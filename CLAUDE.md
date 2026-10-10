@@ -48,12 +48,14 @@ pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~
 ruff check .
 ruff format .
 python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
+python -m adsb decode --ifile data/modes1.bin --reference   # the same, via the readable (slow) demod.py
 python -m adsb run --ifile data/modes1.bin --json public/data
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # static server for public/
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
+python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
 ```
 
 ## Layout
@@ -63,7 +65,9 @@ adsb/
   __main__.py     CLI: decode | run | synth | serve
   config.py       loads config.toml, overlaid by config.local.toml (receiver location)
   io.py           IQ byte format and sources (file, stdin, later RTL-SDR); chunking with overlap
-  demod.py        magnitude, noise floor, preamble detection, bit slicing, RSSI
+  demod.py        magnitude, noise floor, preamble detection, bit slicing, RSSI (the reference)
+  demod_fast.py   demod.py's decisions, faster: retries precomputed on a thread pool (default)
+  demod_kernels.py  Numba kernels for demod_fast.py (the optional "fast" extra)
   crc.py          CRC-24, syndrome table, single-bit correction
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
   bits.py         1-indexed bit-field helpers
@@ -367,7 +371,7 @@ Build:
 Keep the straightforward implementation as the reference. The fast path must produce identical messages on every test file.
 
 Done when:
-- [ ] Throughput is at least 3× real time (6 MS/s) on Simon's laptop.
+- [x] Throughput is at least 3× real time (6 MS/s) on Simon's laptop. (`docs/m6_benchmark.md`, on mains power: 17.6 MS/s with 12 threads, 9.9 MS/s on one, the same 5,963 messages as the reference; `tests/test_demod_fast.py` checks identity on every kind of test file. On battery the laptop is several times slower.)
 
 ### M7 Web map
 
@@ -409,6 +413,6 @@ Done when:
 - [ ] M3 Synthetic signal generator
 - [ ] M4 Demodulator
 - [x] M5 Tracker and outputs
-- [ ] M6 Real-time performance
+- [x] M6 Real-time performance
 - [ ] M7 Web map
 - [ ] M8 Live input
