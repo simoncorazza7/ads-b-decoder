@@ -1,14 +1,21 @@
-"""M3 and M4 evidence against antirez's dump1090, the demodulation referee.
+r"""M3 and M4 evidence against antirez's dump1090, the demodulation referee.
 
 Run from the repository root, in two steps:
 
     python docs/dump1090_evidence.py     # 1. writes data/m3_clean.bin, says what to run
 
-    # 2. in WSL or on Linux, from the repository root, with dump1090 built:
-    ./dump1090 --ifile data/modes1.bin --raw > tests/golden/modes1_dump1090.txt
-    ./dump1090 --ifile data/m3_clean.bin --raw > data/m3_clean.dump1090.txt
+    # 2. in WSL or on Linux, from the repository root, with ./dump1090 built:
+    ( cat data/modes1.bin; head -c 1048576 /dev/zero | tr '\0' '\177' ) |
+        ./dump1090 --ifile - --raw > tests/golden/modes1_dump1090.txt
+    ( cat data/m3_clean.bin; head -c 1048576 /dev/zero | tr '\0' '\177' ) |
+        ./dump1090 --ifile - --raw > data/m3_clean.dump1090.txt
 
     python docs/dump1090_evidence.py     # 3. compares, writes docs/dump1090_evidence.md
+
+The files go to dump1090 on standard input, followed by 1 MiB of byte 127 (no
+signal), because with --ifile it skips a file's last partial 256 KiB buffer
+(tests/golden/README.md explains). That skip once cost modes1.bin 67 of its 284
+messages and m3_clean.bin 14 of dump1090's 831.
 
 M4: we must recover at least 95% of the golden list (dump1090's messages from
 modes1.bin), with each miss investigated here.
@@ -172,6 +179,13 @@ def clean_section(modes1_ratio: float) -> list[str]:
     missed_bins = Counter(round(offset[h][0], 1) for h in theirs.missed if h in once)
     once_bins = Counter(round(abs(r.offset_samples), 1) for r in truth if r.hex in once)
     half_missed = missed_bins[0.4] + missed_bins[0.5]
+    synthetic_ratio = theirs.recovered / ours.recovered
+    if abs(synthetic_ratio - modes1_ratio) < 0.05:
+        comparison = "about as hard for it as real data"
+    elif synthetic_ratio > modes1_ratio:
+        comparison = "no harder for it than real data"
+    else:
+        comparison = "harder for it than real data"
     lines = [
         "## M3: dump1090 on a clean synthetic file",
         "",
@@ -186,9 +200,9 @@ def clean_section(modes1_ratio: float) -> list[str]:
         "",
         f"dump1090 decodes the file, and {len(theirs.extra)} of its outputs were never sent:",
         "an independent decoder reads our signal as valid Mode S. It decodes",
-        f"{theirs.recovered / ours.recovered:.0%} as many messages as we do here, against",
-        f"{modes1_ratio:.0%} on the real recording, so our synthetic signal is no harder",
-        "for it than real data. Of its misses among messages sent once,",
+        f"{synthetic_ratio:.0%} as many messages as we do here, against",
+        f"{modes1_ratio:.0%} on the real recording, so our synthetic signal is",
+        f"{comparison}. Of its misses among messages sent once,",
         f"{half_missed} of {sum(missed_bins.values())} are 0.4 to 0.5 samples off, the case its",
         "phase correction only partly handles (binned by |offset| in samples):",
         "",
@@ -223,15 +237,20 @@ def main() -> None:
     missing = [p for p in (GOLDEN, CLEAN_DUMP1090) if not p.is_file()]
     if missing:
         print("Now run dump1090 (in WSL or on Linux, from the repository root):")
-        print("  ./dump1090 --ifile data/modes1.bin --raw > tests/golden/modes1_dump1090.txt")
-        print("  ./dump1090 --ifile data/m3_clean.bin --raw > data/m3_clean.dump1090.txt")
-        print("then run this script again.")
+        for name, out in (("modes1", GOLDEN), ("m3_clean", CLEAN_DUMP1090)):
+            print(rf"  ( cat data/{name}.bin; head -c 1048576 /dev/zero | tr '\0' '\177' ) |")
+            print(f"      ./dump1090 --ifile - --raw > {out.relative_to(ROOT).as_posix()}")
+        print("then run this script again (the docstring says why stdin and the silence).")
         return
     golden, modes1_ratio = golden_section()
     lines = [
         "# M3 and M4 evidence: dump1090",
         "",
         f"Referee: {DUMP1090}. Made by `python docs/dump1090_evidence.py`.",
+        "",
+        "Both files went to dump1090 on standard input, followed by silence: with",
+        "`--ifile` it skips a file's last partial 256 KiB buffer (tests/golden/README.md",
+        "explains), which once cost modes1.bin 67 of its messages and m3_clean.bin 14.",
         "",
         *golden,
         *clean_section(modes1_ratio),
