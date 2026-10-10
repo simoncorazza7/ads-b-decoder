@@ -56,6 +56,7 @@ python -m adsb run --stdin --sbs-port 30003                # SBS-1 to TCP client
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
+python -m adsb serve --host 0.0.0.0                 # the same to the network, e.g. an LED display (docs/led_display.md)
 rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
@@ -87,7 +88,7 @@ adsb/
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
   sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them, and their TCP server
-  serve.py        static web server for public/ (`python -m adsb serve`)
+  serve.py        static web server for public/ (`python -m adsb serve`); data/ also at dump1090's paths
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
   scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth
 public/index.html  the web map (Leaflet); reads public/data/*.json
@@ -435,7 +436,10 @@ Done when:
 6. SBS-1 (port 30003) output. (Done 2026-10-10: `adsb/sbs.py`, one line per message in dump1090-fa's
    format, types 1-8; `run --sbs FILE|-` and `run --sbs-port N`. Received time is the wall clock live,
    or the run's start plus file time for a file; all times local, as BaseStation's.)
-7. Pointing the LED flight display at our `aircraft.json`.
+7. Pointing the LED flight display at our `aircraft.json`. (Built 2026-10-10, waiting on the display:
+   `serve` gives public/data/ at dump1090's paths too (/skyaware/data/, /dump1090/data/, ...), and
+   receiver.json has dump1090-fa's keys; `tests/test_display_feed.py` checks both against dump1090-fa's
+   README-json.md over HTTP. `docs/led_display.md` says how to point a display at it.)
 
 ## Status
 

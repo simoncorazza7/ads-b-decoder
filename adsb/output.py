@@ -29,6 +29,7 @@ reads it to centre itself and draw range rings. It is written beside
 aircraft.json (public/data, which git ignores), so the location stays out of git.
 """
 
+import importlib.metadata
 import json
 import math
 import os
@@ -203,11 +204,20 @@ def aircraft_json(tracker: Tracker, now_s: float, epoch_s: float = 0.0) -> dict[
 
 
 def receiver_json(receiver: tuple[float, float] | None, refresh_s: float) -> dict[str, Any]:
-    """readsb's receiver.json: the refresh interval in ms, and the location if known."""
-    data: dict[str, Any] = {"refresh": round(refresh_s * 1000)}
+    """dump1090-fa's and readsb's receiver.json: the version, the refresh interval
+    in ms, the number of history files (0: we write none), and the location if
+    known. Programs written for dump1090 may expect every key but the location."""
+    data: dict[str, Any] = {"version": _version(), "refresh": round(refresh_s * 1000), "history": 0}
     if receiver is not None:
         data["lat"], data["lon"] = receiver
     return data
+
+
+def _version() -> str:
+    try:
+        return f"adsb {importlib.metadata.version('adsb')}"
+    except importlib.metadata.PackageNotFoundError:  # run from a source tree, not installed
+        return "adsb"
 
 
 def _json_text(data: dict[str, Any]) -> str:

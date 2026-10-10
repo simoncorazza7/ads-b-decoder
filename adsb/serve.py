@@ -13,14 +13,26 @@ Two details matter for a page that polls:
 
 By default it listens on 127.0.0.1 only, so the map (and the receiver location in
 receiver.json) is visible on this machine and not to the rest of the network.
+
+Programs written for dump1090, such as LED flight displays (stretch goal 7), poll
+aircraft.json at their variant's path rather than at /data/. The data folder is
+served under those prefixes too (DUMP1090_PREFIXES), so such a program needs only
+this machine's address: http://HOST:8080/skyaware/data/aircraft.json, say. See
+docs/led_display.md.
 """
 
 import functools
+import posixpath
+import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080  # dump1090's web port
+# Where dump1090's variants serve their JSON folder: dump1090-mutability,
+# dump1090-fa (old and SkyAware) and readsb's tar1090. Each prefix + /data/ maps
+# to our /data/.
+DUMP1090_PREFIXES = ("/dump1090", "/dump1090-fa", "/skyaware", "/tar1090")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -38,6 +50,9 @@ class MapRequestHandler(SimpleHTTPRequestHandler):
 
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **CONTENT_TYPES}
 
+    def translate_path(self, path: str) -> str:
+        return super().translate_path(dump1090_alias(path))
+
     def end_headers(self) -> None:
         if self.path.split("?", 1)[0].endswith(".json"):
             self.send_header("Cache-Control", "no-cache")
@@ -45,6 +60,29 @@ class MapRequestHandler(SimpleHTTPRequestHandler):
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         """Quiet: an open page asks for aircraft.json every second. Errors still print."""
+
+
+def dump1090_alias(path: str) -> str:
+    """The request path with a dump1090 variant's data folder mapped to /data/
+    (any query dropped); any other path unchanged.
+
+    The path is normalised first, so ".." can't step from the alias to something
+    that isn't data, and SimpleHTTPRequestHandler then keeps it inside the root.
+    """
+    clean = posixpath.normpath(urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0]))
+    for prefix in DUMP1090_PREFIXES:
+        if clean.startswith(prefix + "/data/"):
+            return urllib.parse.quote(clean[len(prefix) :])
+    return path
+
+
+def display_url(host: str, port: int) -> str:
+    """The aircraft.json URL to give a program written for dump1090. Listening on
+    every interface (0.0.0.0), the address to use is this machine's own on the
+    network, which only its owner can say for sure (ipconfig shows it)."""
+    if host in ("", "0.0.0.0"):
+        host = "<this machine's address>"
+    return f"http://{host}:{port}/skyaware/data/aircraft.json"
 
 
 def make_server(

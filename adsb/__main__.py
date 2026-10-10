@@ -45,7 +45,7 @@ from adsb.output import (
 )
 from adsb.sbs import SbsServer, sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
-from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, make_server
+from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 from adsb.tracker import Declination, Fix, Tracker, replay
 
@@ -556,6 +556,7 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     host, port = server.server_address[:2]
     print(f"adsb serve: the map is at http://{host}:{port}/ (Ctrl+C to stop)", file=sys.stderr)
+    print(f"adsb serve: dump1090 displays can poll {display_url(host, port)}", file=sys.stderr)
     sys.stderr.flush()
     try:
         server.serve_forever()

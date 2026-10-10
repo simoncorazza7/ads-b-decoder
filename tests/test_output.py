@@ -195,11 +195,16 @@ def test_table_lists_each_aircraft() -> None:
 
 
 def test_receiver_json_gives_the_refresh_interval_and_location() -> None:
-    assert receiver_json((52.0, 4.5), 1.0) == {"refresh": 1000, "lat": 52.0, "lon": 4.5}
+    data = receiver_json((52.0, 4.5), 1.0)
+    # dump1090-fa's keys, in its order; history 0: we write no history_N.json files.
+    assert list(data) == ["version", "refresh", "history", "lat", "lon"]
+    assert data["version"].startswith("adsb")
+    assert (data["refresh"], data["history"], data["lat"], data["lon"]) == (1000, 0, 52.0, 4.5)
 
 
 def test_receiver_json_without_a_location_has_none() -> None:
-    assert receiver_json(None, 0.5) == {"refresh": 500}
+    data = receiver_json(None, 0.5)
+    assert list(data) == ["version", "refresh", "history"] and data["refresh"] == 500
 
 
 class FakeClock:

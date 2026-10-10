@@ -325,7 +325,8 @@ def test_run_writes_receiver_json_beside_aircraft_json(tmp_path: Path) -> None:
     args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
     assert run_cli(*args, "--receiver", RECEIVER).returncode == 0
     receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
-    assert receiver == {"refresh": 1000, "lat": 52.0, "lon": 4.5}
+    version = receiver["version"]
+    assert receiver == {"version": version, "refresh": 1000, "history": 0, "lat": 52.0, "lon": 4.5}
 
 
 def test_run_without_a_receiver_writes_no_location(tmp_path: Path) -> None:
@@ -336,7 +337,7 @@ def test_run_without_a_receiver_writes_no_location(tmp_path: Path) -> None:
     result = run_cli("run", "--ifile", str(path), "--json", str(out_dir), cwd=work)
     assert result.returncode == 0, result.stderr
     receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
-    assert receiver == {"refresh": 1000}
+    assert receiver == {"version": receiver["version"], "refresh": 1000, "history": 0}
 
 
 def test_run_realtime_writes_the_same_json(tmp_path: Path) -> None:
@@ -413,6 +414,9 @@ def test_serve_serves_the_map(tmp_path: Path) -> None:
         assert match, line
         with urllib.request.urlopen(match.group(0), timeout=10) as response:
             assert b"<title>map</title>" in response.read()
+        # Then where a display written for dump1090 should poll (stretch goal 7).
+        line = process.stderr.readline()
+        assert f"{match.group(0)}skyaware/data/aircraft.json" in line, line
     finally:
         process.terminate()
         process.wait(timeout=10)
