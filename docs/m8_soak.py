@@ -115,6 +115,10 @@ def main() -> None:
         )
     lines += [
         "",
+        "The status lines say decoding is a negative number of seconds behind: the",
+        "samples arrive faster than real time here, so stream time runs ahead of the",
+        "wall clock. Live, it should stay near zero.",
+        "",
         "| Minute | Messages | Aircraft | With a position | Memory (MB) |",
         "|---:|---:|---:|---:|---:|",
     ]
