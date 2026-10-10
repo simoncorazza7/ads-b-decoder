@@ -27,6 +27,10 @@ sdr = ["pyrtlsdr"]
 [tool.setuptools.packages.find]
 include = ["adsb*"]
 
+[tool.setuptools.package-data]
+# The World Magnetic Model's coefficients, for Comm-B winds (adsb/geomag.py).
+adsb = ["data/WMM.COF", "data/README.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"

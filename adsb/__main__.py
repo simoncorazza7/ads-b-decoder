@@ -16,6 +16,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,7 @@ import numpy as np
 from adsb import demod
 from adsb.config import load_config
 from adsb.decode import decode_message
+from adsb.geomag import WorldMagneticModel, decimal_year
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
 from adsb.output import (
@@ -38,7 +40,7 @@ from adsb.output import (
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
-from adsb.tracker import Tracker, replay
+from adsb.tracker import Declination, Tracker, replay
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -161,6 +163,7 @@ def _run(args: argparse.Namespace) -> int:
         receiver=receiver,
         max_range_nm=config.max_range_nm if config else 300.0,
         expiry_s=config.aircraft_expiry_s if config else 60.0,
+        declination=_declination(),
     )
     interval_s = config.json_interval_s if config else 1.0
     if args.json:
@@ -206,6 +209,22 @@ def _run(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _declination() -> Declination:
+    """The magnetic declination, from the World Magnetic Model, for Comm-B winds.
+
+    It is worked out for today's date (a file has no date of its own, and the
+    field drifts by at most a few tenths of a degree a year) and 10 km up (the
+    height changes it by far less than the heading's resolution).
+    """
+    model = WorldMagneticModel.load()
+    year = decimal_year(datetime.now(UTC))
+
+    def declination(lat_deg: float, lon_deg: float) -> float:
+        return model.declination_deg(lat_deg, lon_deg, height_km=10.0, year=year)
+
+    return declination
 
 
 def _add_run(sub: argparse._SubParsersAction) -> None:

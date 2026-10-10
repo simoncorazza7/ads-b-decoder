@@ -421,3 +421,43 @@ def test_serve_needs_a_page_to_serve(tmp_path: Path) -> None:
     result = run_cli("serve", "--dir", str(tmp_path / "nope"))
     assert result.returncode == 1
     assert "index.html" in result.stderr
+
+
+# --- wind from Comm-B, with the World Magnetic Model (stretch goal 4) --------------
+
+
+def test_run_works_out_the_wind(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from adsb.decode.commb import HeadingAndSpeed, TrackAndTurn
+    from adsb.encode.commb import heading_and_speed_mb, track_and_turn_mb
+    from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
+    from adsb.geomag import WorldMagneticModel, decimal_year
+    from tests.test_tracker import EAST, GS, MACH, NORTH, TAS, TRACK, TRUE_HEADING
+
+    # tests/test_tracker.py's aircraft (heading 085 true, TAS 460 kt, 50 kt of wind
+    # from 270), over the test location; its compass reads true minus declination.
+    icao, lat, lon = 0x4840D6, 52.3, 4.8
+    year = decimal_year(datetime.now(UTC))
+    declination = WorldMagneticModel.load().declination_deg(lat, lon, height_km=10.0, year=year)
+    track_turn = TrackAndTurn(0.0, TRACK, round(GS), 0.0, TAS)
+    heading_speed = HeadingAndSpeed(TRUE_HEADING - declination, 280, MACH, 0, 0)
+    messages = [
+        encode_extended_squitter(icao, airborne_position_me(lat, lon, 35_000, odd=False)),
+        encode_extended_squitter(icao, airborne_position_me(lat, lon, 35_000, odd=True)),
+        encode_extended_squitter(icao, ground_velocity_me(round(EAST), round(NORTH), vrate_fpm=0)),
+        encode_reply(20, icao, encode_ac13(35_000), mb=track_and_turn_mb(track_turn)),
+        encode_reply(21, icao, encode_id13("1000"), mb=heading_and_speed_mb(heading_speed)),
+    ]
+    listing = tmp_path / "wind.txt"
+    listing.write_text("".join(f"{m:028X}\n" for m in messages), encoding="utf-8")
+    iq = tmp_path / "wind.bin"
+    args = ["synth", "--messages", str(listing), "--snr", "25", "--seed", "3", "--out", str(iq)]
+    assert run_cli(*args).returncode == 0
+    out_dir = tmp_path / "data"
+    result = run_cli("run", "--ifile", str(iq), "--json", str(out_dir), "--receiver", RECEIVER)
+    assert result.returncode == 0, result.stderr
+    (a,) = json.loads((out_dir / "aircraft.json").read_text(encoding="utf-8"))["aircraft"]
+    assert abs(a["ws"] - 50) <= 4 and abs(a["wd"] - 270) <= 5
+    assert abs(a["true_heading"] - TRUE_HEADING) <= 0.2
+    assert abs(a["oat"] - -50) <= 3
