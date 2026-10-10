@@ -203,6 +203,47 @@ def aircraft_json(tracker: Tracker, now_s: float, epoch_s: float = 0.0) -> dict[
     }
 
 
+def legacy_data_json(tracker: Tracker) -> str:
+    """antirez's dump1090's /data.json, for programs written for the original
+    dump1090: a list of the aircraft with a position, newest first, each with
+    hex, flight, lat, lon, altitude (ft), track (degrees) and speed (kt), laid
+    out exactly as its aircraftsToJson writes them.
+
+    The values are ours, in its form: whole numbers cut toward zero as C's int
+    conversion cuts them, and 0 (or an empty flight) for anything unknown. Two of
+    antirez's own values come out differently (tests/test_legacy_json.py traces
+    both): its speed omits the "- 1 kt" of each velocity field, and when both CPR
+    frames arrive in the same millisecond it reports the odd frame's position
+    even if the even one is newer. Aircraft without an ICAO address (TIS-B and
+    the like) are left out, since its six hex digits can't say so.
+    """
+    entries = []
+    for key in reversed(tracker.aircraft):  # antirez adds each new aircraft at the head
+        a = tracker.aircraft[key]
+        if a.position is None or key & NON_ICAO:
+            continue
+        flight = a.callsign.ljust(8) if a.callsign is not None else ""
+        speed = math.trunc(a.gs_kt) if a.gs_kt is not None else 0
+        entries.append(
+            f'{{"hex":"{key:06x}", "flight":{json.dumps(flight)}, '
+            f'"lat":{a.position.lat_deg:f}, "lon":{a.position.lon_deg:f}, '
+            f'"altitude":{a.alt_baro_ft or 0}, "track":{_antirez_degrees(a.track_deg)}, '
+            f'"speed":{speed}}}'
+        )
+    body = ",\n".join(entries) + "\n" if entries else ""
+    return "[\n" + body + "]\n"
+
+
+def _antirez_degrees(track_deg: float | None) -> int:
+    """A track as antirez gives it: atan2's angle in (-180, 180] cut toward zero
+    to an int, then 360 added if negative. So 182.88 (-177.12) gives 183, and
+    359.9 (-0.1) gives 0, where rounding would give 360."""
+    if track_deg is None:
+        return 0
+    whole = math.trunc(track_deg - 360 if track_deg > 180 else track_deg)
+    return whole + 360 if whole < 0 else whole
+
+
 def receiver_json(receiver: tuple[float, float] | None, refresh_s: float) -> dict[str, Any]:
     """dump1090-fa's and readsb's receiver.json: the version, the refresh interval
     in ms, the number of history files (0: we write none), and the location if
@@ -233,7 +274,12 @@ def _json_text(data: dict[str, Any]) -> str:
 
 
 def write_json_atomic(path: Path | str, data: dict[str, Any], attempts: int = 20) -> None:
-    """Write `data` so readers never see a half-written file.
+    """Write `data` so readers never see a half-written file (write_text_atomic)."""
+    write_text_atomic(path, _json_text(data), attempts)
+
+
+def write_text_atomic(path: Path | str, text: str, attempts: int = 20) -> None:
+    """Write `text` so readers never see a half-written file.
 
     The text goes to a temporary file beside `path`, which os.replace then swaps
     in. On Windows os.replace fails while a reader (say, the web server) has the
@@ -241,7 +287,7 @@ def write_json_atomic(path: Path | str, data: dict[str, Any], attempts: int = 20
     """
     path = Path(path)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(_json_text(data), encoding="utf-8", newline="\n")
+    temporary.write_text(text, encoding="utf-8", newline="\n")
     for attempt in range(attempts):
         try:
             os.replace(temporary, path)

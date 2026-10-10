@@ -17,8 +17,9 @@ receiver.json) is visible on this machine and not to the rest of the network.
 Programs written for dump1090, such as LED flight displays (stretch goal 7), poll
 aircraft.json at their variant's path rather than at /data/. The data folder is
 served under those prefixes too (DUMP1090_PREFIXES), so such a program needs only
-this machine's address: http://HOST:8080/skyaware/data/aircraft.json, say. See
-docs/led_display.md.
+this machine's address: http://HOST:8080/skyaware/data/aircraft.json, say. The
+original dump1090 (antirez's) had its own format at /data.json; `run --json`
+writes that as data/data.json, served at /data.json too. See docs/led_display.md.
 """
 
 import functools
@@ -63,13 +64,16 @@ class MapRequestHandler(SimpleHTTPRequestHandler):
 
 
 def dump1090_alias(path: str) -> str:
-    """The request path with a dump1090 variant's data folder mapped to /data/
-    (any query dropped); any other path unchanged.
+    """The request path with a dump1090 variant's data folder mapped to /data/,
+    and antirez's /data.json to /data/data.json (any query dropped); any other
+    path unchanged.
 
     The path is normalised first, so ".." can't step from the alias to something
     that isn't data, and SimpleHTTPRequestHandler then keeps it inside the root.
     """
     clean = posixpath.normpath(urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0]))
+    if clean == "/data.json":  # antirez's
+        return "/data/data.json"
     for prefix in DUMP1090_PREFIXES:
         if clean.startswith(prefix + "/data/"):
             return urllib.parse.quote(clean[len(prefix) :])

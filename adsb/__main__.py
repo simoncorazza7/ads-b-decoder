@@ -39,9 +39,11 @@ from adsb.output import (
     aircraft_json,
     avr_line,
     describe,
+    legacy_data_json,
     receiver_json,
     render_table,
     write_json_atomic,
+    write_text_atomic,
 )
 from adsb.sbs import SbsServer, sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
@@ -161,6 +163,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.sbs == "-" and args.interactive:
         print("adsb run: --sbs - and --interactive both want standard output", file=sys.stderr)
         return 2
+    if args.wall_clock and args.ifile and not args.realtime:
+        print("adsb run: --wall-clock needs --realtime", file=sys.stderr)
+        return 2
     chunks = _chunks(args, "run")
     if chunks is None:
         return 1
@@ -185,6 +190,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.interactive:
         _enable_ansi()
     pacer = Pacer() if args.realtime else None
+    started_s = time.time()  # with --realtime, file time 0 is pinned to this moment
     # Live, stream time is pinned to the wall clock: aircraft.json gets Unix time,
     # and a monitor reports each minute and warns if decoding falls behind.
     wall = WallClock() if args.stdin else None
@@ -192,9 +198,10 @@ def _run(args: argparse.Namespace) -> int:
     last_s = 0.0
 
     def epoch_s() -> float:
-        """Wall-clock time of sample 0 for live input (0 for a file: file time)."""
+        """Wall-clock time of sample 0 for live input, or with --wall-clock for a
+        replay; otherwise 0, so a file's times are file time, the same every run."""
         if wall is None:
-            return 0.0
+            return started_s if args.wall_clock else 0.0
         return wall.epoch_s if wall.epoch_s is not None else time.time()  # no data yet
 
     # The range outline (coverage.py): the farthest position heard in each direction.
@@ -206,8 +213,6 @@ def _run(args: argparse.Namespace) -> int:
 
     # SBS-1 lines (sbs.py) are stamped as received at the wall-clock time live, or
     # for a file at the run's start plus the message's time in the file.
-    started_s = time.time()
-
     def on_message(d: demod.Demodulated, payload: Payload | None, fix: Fix | None) -> None:
         received_s = (epoch_s() if wall else started_s) + d.t_s
         line = sbs_line(d, payload, fix, received_s, time.time())
@@ -222,6 +227,7 @@ def _run(args: argparse.Namespace) -> int:
         sbs.flush()
         if args.json:
             write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
+            write_text_atomic(args.json / "data.json", legacy_data_json(tracker))  # antirez's
         if outline is not None:
             write_json_atomic(args.json / "range.json", outline.to_json())
         if args.interactive:
@@ -368,6 +374,12 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         "--realtime",
         action="store_true",
         help="replay at the speed it was recorded, for watching on the web map",
+    )
+    p.add_argument(
+        "--wall-clock",
+        action="store_true",
+        help="with --realtime, stamp a replay with the time of day, as if live, for "
+        'programs that compare aircraft.json\'s "now" with their own clock',
     )
     p.add_argument(
         "--sbs",

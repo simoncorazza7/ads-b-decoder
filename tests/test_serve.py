@@ -81,6 +81,7 @@ def test_dump1090_paths_give_the_same_data(server: str, prefix: str) -> None:
         "/skyaware/aircraft.json",
         "/dump1090/data/../../secret.txt",
         "/tar1090x/data/aircraft.json",  # a prefix must match whole
+        "/skyaware/data.json",  # antirez's file is aliased at the top only
     ],
 )
 def test_nothing_but_the_data_is_aliased(server: str, path: str) -> None:
@@ -90,6 +91,15 @@ def test_nothing_but_the_data_is_aliased(server: str, path: str) -> None:
     assert response.status == 404
     assert b"not for the web" not in response.read()
     connection.close()
+
+
+def test_data_json_is_where_antirez_kept_it(site: Path, server: str) -> None:
+    # Programs written for antirez's dump1090 poll /data.json, at the top.
+    (site / "data" / "data.json").write_bytes(b"[\n]\n")
+    status, headers, body = get(server, "/data.json?_=1")
+    assert status == 200 and headers["Content-Type"] == "application/json"
+    assert headers["Cache-Control"] == "no-cache"
+    assert body == b"[\n]\n"
 
 
 @pytest.mark.parametrize(

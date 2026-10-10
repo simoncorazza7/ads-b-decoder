@@ -51,6 +51,7 @@ python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
 python -m adsb decode --ifile data/modes1.bin --reference   # the same, via the readable (slow) demod.py
 python -m adsb run --ifile data/modes1.bin --json public/data
 python -m adsb run --ifile data/bench60.bin --json public/data --realtime --receiver 52.0,4.5   # replay for the map
+python -m adsb run --ifile data/bench60.bin --json public/data --realtime --wall-clock   # replay stamped as if live
 python -m adsb run --ifile data/modes1.bin --sbs -          # SBS-1 (BaseStation) lines; --sbs FILE to a file
 python -m adsb run --stdin --sbs-port 30003                # SBS-1 to TCP clients (127.0.0.1; --sbs-host to share)
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
@@ -86,7 +87,7 @@ adsb/
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF
   coverage.py     range outline: the farthest position heard in each 5-degree sector
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
-  output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
+  output.py       AVR lines, aircraft.json, receiver.json and antirez's data.json writers, real-time pacing
   sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them, and their TCP server
   serve.py        static web server for public/ (`python -m adsb serve`); data/ also at dump1090's paths
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
@@ -439,7 +440,9 @@ Done when:
 7. Pointing the LED flight display at our `aircraft.json`. (Built 2026-10-10, waiting on the display:
    `serve` gives public/data/ at dump1090's paths too (/skyaware/data/, /dump1090/data/, ...), and
    receiver.json has dump1090-fa's keys; `tests/test_display_feed.py` checks both against dump1090-fa's
-   README-json.md over HTTP. `docs/led_display.md` says how to point a display at it.)
+   README-json.md over HTTP. For older programs, `run --json` also writes antirez's data.json
+   (served at /data.json), matched to antirez's own output; `run --realtime --wall-clock` stamps a
+   replay with Unix time. `docs/led_display.md` says how to point a display at it.)
 
 ## Status
 

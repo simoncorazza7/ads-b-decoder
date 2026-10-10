@@ -619,3 +619,43 @@ def test_run_reports_an_sbs_port_in_use(tmp_path: Path) -> None:
         result = run_cli("run", "--ifile", path, "--sbs-port", port)
     assert result.returncode == 1
     assert "cannot listen" in result.stderr
+
+
+# --- Feeds for programs written for dump1090 (stretch goal 7) -----------------------
+
+
+def test_run_writes_antirez_data_json(tmp_path: Path) -> None:
+    out_dir = tmp_path / "data"
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
+    assert run_cli(*args).returncode == 0
+    (a,) = json.loads((out_dir / "data.json").read_text(encoding="utf-8"))
+    assert (a["hex"], a["flight"], a["altitude"], a["track"], a["speed"]) == (
+        "4840d6",
+        "KLM1023 ",
+        38000,
+        183,
+        159,
+    )
+
+
+def test_run_wall_clock_stamps_a_replay_with_unix_time(tmp_path: Path) -> None:
+    assert "--wall-clock" in run_cli("run", "--help").stdout
+    path = str(one_aircraft_file(tmp_path))
+    plain, stamped = tmp_path / "plain", tmp_path / "stamped"
+    assert run_cli("run", "--ifile", path, "--json", str(plain)).returncode == 0
+    started = time.time()
+    args = ["--json", str(stamped), "--realtime", "--wall-clock"]
+    result = run_cli("run", "--ifile", path, *args)
+    assert result.returncode == 0, result.stderr
+    a = json.loads((plain / "aircraft.json").read_text(encoding="utf-8"))
+    b = json.loads((stamped / "aircraft.json").read_text(encoding="utf-8"))
+    assert b["aircraft"] == a["aircraft"]  # seen and seen_pos are differences: the same
+    # "now" is the replay's start on the wall clock plus file time.
+    assert started < b["now"] - a["now"] < time.time()
+
+
+def test_run_wall_clock_needs_realtime(tmp_path: Path) -> None:
+    # At full speed, file time runs far ahead of the clock it would be stamped with.
+    result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), "--wall-clock")
+    assert result.returncode == 2
+    assert "--realtime" in result.stderr

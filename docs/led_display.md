@@ -3,7 +3,8 @@
 LED flight displays, and most other programs written for dump1090, poll its
 `aircraft.json` over HTTP about once a second. Ours has the same name, the same
 format and, through `python -m adsb serve`, the same paths, so such a display
-needs only a new address.
+needs only a new address. Programs from before `aircraft.json`, written for
+antirez's original dump1090, poll its `/data.json`; we write and serve that too.
 
 ## Setting it up
 
@@ -14,6 +15,9 @@ needs only a new address.
    or, to try it without one, replay a synthetic scenario at recorded speed:
 
        python -m adsb run --ifile data/scenario.bin --json public/data --realtime --receiver 52.0,4.5
+
+   Add `--wall-clock` if the display ignores the replay (see "`now` in a replay"
+   below).
 
 2. **Serve it to the network**, in a second terminal:
 
@@ -36,6 +40,7 @@ needs only a new address.
    | dump1090-mutability | `/dump1090/data/aircraft.json` |
    | readsb with tar1090 | `/tar1090/data/aircraft.json` |
    | readsb, plain | `/data/aircraft.json` |
+   | antirez's dump1090 (its own format) | `/data.json` |
 
    For example: `http://192.168.1.20:8080/skyaware/data/aircraft.json`. `serve`
    prints this URL when it starts, with a placeholder for the address.
@@ -58,20 +63,43 @@ receiver's `lat` and `lon`.
 `tests/test_display_feed.py` plays the display: it fetches both files over HTTP at
 every path above and checks every key and type against README-json.md.
 
+`data.json` is antirez's format, laid out exactly as its `aircraftsToJson` lays it
+out: a list of the aircraft with a position, newest first, each with `hex`,
+`flight`, `lat`, `lon`, `altitude` (ft), `track` (degrees) and `speed` (kt), whole
+numbers cut toward zero as C cuts them, and 0 or "" when unknown.
+`tests/test_legacy_json.py` compares it with antirez's own `/data.json` for
+modes1.bin (`tests/golden/modes1_antirez_data.json`): the layout, address,
+callsign, altitude and track are the same. Two values differ, and each is traced
+to its cause:
+
+- **Speed**, 371 kt against antirez's 372: antirez takes each velocity field as
+  it stands, but the field holds the speed plus 1 kt. Ours subtracts the 1, as the
+  Riddle and pyModeS do.
+- **Position**, about 1.9 km apart: both use the same last pair of CPR frames. The
+  even frame is the newer, so its latitude is the one to report, and ours is. antirez
+  stamps frames to the millisecond, sees two equal times, and takes the odd one.
+
 ## Differences to know about
 
 - **`now` in a replay.** Live, `now` is Unix time, as dump1090's is. Replaying a
-  file, it is seconds from the start of the file, so a display that compares `now`
-  with its own clock would take a replay for stale data. Most use `seen` and
-  `seen_pos` (seconds before `now`), which are right either way. If yours checks
-  `now`, a replay can be given wall-clock time; that is not done yet.
+  file, it is seconds from the start of the file, the same on every run, so a
+  display that compares `now` with its own clock would take a replay for stale
+  data. Most use `seen` and `seen_pos` (seconds before `now`), which are right
+  either way. For one that doesn't, `run --realtime --wall-clock` stamps the
+  replay with the time of day, as if it were live (the web map then shows a clock
+  rather than file time). It needs `--realtime`: at full speed, file time would
+  run far ahead of the clock.
 - **Keys we never write:** `type`, `alt_geom`, `geom_rate`, `nic`, `rc`, `nac_v`,
   `sil_type`, `gva`, `sda`, `mlat`, `tisb`, `modea` and `modec`. We decode no
   surface positions, so `alt_baro` is never "ground". dump1090 leaves out unknown
   keys too, so displays should cope.
 - **No `history_N.json` or `stats.json`.** `history` is 0 to say so.
-- **antirez's dump1090** served `/data.json` with older names (`altitude`,
-  `speed`, `validposition`). We don't, so a display that old would need an adapter.
+- **Aircraft without an ICAO address** (TIS-B and the like) are in
+  `aircraft.json`, with `~` before `hex` as dump1090-fa marks them, but not in
+  `data.json`, whose six hex digits can't say so.
+- **Other old formats.** Forks of antirez's dump1090 added keys to `data.json`
+  (`squawk`, `validposition`, `vert_rate`, `seen` and others); we write antirez's
+  seven only.
 
 ## Privacy
 
@@ -81,5 +109,5 @@ port to the internet.
 
 ## Status
 
-Built and checked against the stand-in (2026-10-10). Waiting on the display
-itself.
+Built and checked against the stand-ins and antirez's own output (2026-10-10).
+Waiting on the display itself.
