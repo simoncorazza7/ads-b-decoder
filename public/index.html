@@ -124,6 +124,7 @@ function detailsTable(a) {
   const rows = [
     ["Address", a.hex.toUpperCase()],
     ["Callsign", (a.flight || "").trim() || "-"],
+    ["Squawk", a.squawk || "-"],
     ["Altitude", Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : "-"],
     ["Ground speed", Number.isFinite(a.gs) ? `${a.gs} kt` : "-"],
     ["Track", Number.isFinite(a.track) ? `${a.track}°` : "-"],

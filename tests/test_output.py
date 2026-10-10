@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from adsb.decode import decode_extended_squitter
+from adsb.decode import decode_extended_squitter, decode_message
 from adsb.demod import Demodulated
 from adsb.encode import encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
+from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
 from adsb.output import (
@@ -295,3 +296,36 @@ def test_process_memory_is_measured_where_it_can_be() -> None:
     memory = process_memory_mb()
     if sys.platform == "win32" or Path("/proc/self/status").is_file():
         assert memory is not None and 10 < memory < 100_000
+
+
+# --- Replies with address/parity (stretch goal 2) ------------------------------------
+
+
+def replied_tracker() -> Tracker:
+    tracker = Tracker()
+    for df, code in ((4, encode_ac13(23_400)), (5, encode_id13("7000"))):
+        message = check_message(encode_reply(df, 0x4840D6, code), 56, frozenset({0x4840D6}))
+        d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
+        tracker.update(d, decode_message(message))
+    return tracker
+
+
+def test_aircraft_json_gives_the_squawk_as_readsb_does() -> None:
+    (entry,) = aircraft_json(replied_tracker(), 2.0)["aircraft"]
+    assert entry["squawk"] == "7000" and entry["alt_baro"] == 23_400
+    assert list(entry)[:3] == ["hex", "alt_baro", "squawk"]
+
+
+def test_table_shows_the_squawk() -> None:
+    lines = render_table(replied_tracker(), 2.0).splitlines()
+    assert "SQWK" in lines[0] and "7000" in lines[2]
+
+
+@pytest.mark.parametrize(
+    ("df", "code", "expected"),
+    [(4, encode_ac13(23_400), "altitude 23400 ft"), (5, encode_id13("7000"), "squawk 7000")],
+)
+def test_reply_summaries(df: int, code: int, expected: str) -> None:
+    message = check_message(encode_reply(df, 0x4840D6, code), 56, frozenset({0x4840D6}))
+    d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
+    assert describe(d, decode_message(message)).endswith(f"DF{df} 4840D6 {expected}")

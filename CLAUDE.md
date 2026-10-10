@@ -75,7 +75,7 @@ adsb/
   crc.py          CRC-24, syndrome table, single-bit correction
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
   bits.py         1-indexed bit-field helpers
-  decode/         ident.py, altitude.py, position.py (CPR), velocity.py
+  decode/         ident.py, altitude.py, position.py (CPR), velocity.py, surveillance.py (DF0/4/5/16/20/21)
   encode/         encoders for the same message types
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json and receiver.json writers, real-time pacing
@@ -411,7 +411,8 @@ Done when:
 ### Stretch goals, in rough priority
 
 1. Gillham altitude. (Done 2026-10-10: decoder and encoder, `adsb/decode/altitude.py`.)
-2. DF4/5/20/21 address/parity and 13-bit altitude.
+2. DF4/5/20/21 address/parity and 13-bit altitude. (Done 2026-10-10: altitude and squawk from replies,
+   `adsb/decode/surveillance.py`; latest altitude wins, ADS-B or reply. Squawk goes to aircraft.json.)
 3. TC 28, 29 and 31.
 4. Comm-B BDS 4,0, 5,0 and 6,0 inference, for wind and temperature from aircraft (see the Riddle).
 5. A polar range plot by bearing.

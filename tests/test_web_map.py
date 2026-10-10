@@ -36,7 +36,7 @@ def test_page_reads_what_run_writes() -> None:
 
 def test_page_uses_readsb_field_names() -> None:
     text = page()
-    for field in ("hex", "flight", "alt_baro", "track", "lat", "lon", "seen_pos"):
+    for field in ("hex", "flight", "alt_baro", "track", "lat", "lon", "seen_pos", "squawk"):
         assert re.search(rf"\.{field}\b", text), field
 
 

@@ -5,7 +5,8 @@ in uppercase hex here (dump1090 prints lowercase).
 
 aircraft.json follows readsb (json_out.c): {"now", "messages", "aircraft": [...]},
 each aircraft with hex (lowercase, "~" for non-ICAO addresses), flight (padded
-to 8), alt_baro, gs (1 decimal), track (2), baro_rate, category, lat and lon (6),
+to 8), alt_baro, gs (1 decimal), track (2), baro_rate, squawk (four octal digits,
+from DF5/21 replies), category, lat and lon (6),
 seen_pos (3), messages, seen (1) and rssi (1). Unknown fields are left out. For
 file input "now" is file time, so replays are deterministic. Files are written
 atomically: a temporary file in the same directory, then os.replace.
@@ -27,9 +28,10 @@ from pathlib import Path
 from typing import Any
 
 from adsb.bits import me_bits
-from adsb.decode import EsPayload
+from adsb.decode import Payload
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
+from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
 from adsb.message import Message, to_hex
@@ -48,7 +50,7 @@ def _value(value: float | None, fmt: str) -> str:
     return "n/a" if value is None else format(value, fmt)
 
 
-def _payload(message: Message, payload: EsPayload | None) -> str:
+def _payload(message: Message, payload: Payload | None) -> str:
     if isinstance(payload, Identification):
         return f"ident {payload.callsign} {CATEGORY_SET[payload.tc]}{payload.category}"
     if isinstance(payload, AirbornePosition):
@@ -69,6 +71,10 @@ def _payload(message: Message, payload: EsPayload | None) -> str:
             f" {_value(payload.airspeed_kt, 'd')} kt vrate {_value(payload.vrate_fpm, 'd')}"
             f" ft/min {payload.vrate_source}"
         )
+    if isinstance(payload, ReplyAltitude):
+        return f"altitude {_value(payload.alt_baro_ft, 'd')} ft"
+    if isinstance(payload, Identity):
+        return f"squawk {payload.squawk}"
     if message.df == 11:
         return "all-call"
     if message.df in (17, 18):
@@ -76,7 +82,7 @@ def _payload(message: Message, payload: EsPayload | None) -> str:
     return "address/parity reply"
 
 
-def describe(d: Demodulated, payload: EsPayload | None) -> str:
+def describe(d: Demodulated, payload: Payload | None) -> str:
     """One line: time, signal level, DF, address and decoded fields."""
     m = d.message
     line = f"t={d.t_s:.6f} s  rssi {d.rssi_dbfs:.1f} dBFS  DF{m.df} {m.icao:06X}"
@@ -98,6 +104,8 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
         entry["track"] = round(a.track_deg, 2)
     if a.baro_rate_fpm is not None:
         entry["baro_rate"] = a.baro_rate_fpm
+    if a.squawk is not None:
+        entry["squawk"] = a.squawk
     if a.category is not None:
         entry["category"] = a.category
     if a.position is not None:
@@ -280,7 +288,7 @@ class LiveMonitor:
         return out
 
 
-TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON    MSGS  SEEN  RSSI"
+TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON  SQWK   MSGS  SEEN  RSSI"
 
 
 def render_table(tracker: Tracker, now_s: float) -> str:
@@ -298,6 +306,6 @@ def render_table(tracker: Tracker, now_s: float) -> str:
         seen = f"{now_s - a.last_seen_s:.0f}"
         rows.append(
             f"{address:<7} {a.callsign or '':<8} {alt:>6} {gs:>5} {track:>5} "
-            f"{lat:>9} {lon:>10} {a.messages:>6} {seen:>5} {rssi:>5}"
+            f"{lat:>9} {lon:>10} {a.squawk or '':>5} {a.messages:>6} {seen:>5} {rssi:>5}"
         )
     return "\n".join(rows)

@@ -22,7 +22,7 @@ import numpy as np
 
 from adsb import demod
 from adsb.config import load_config
-from adsb.decode import decode_extended_squitter
+from adsb.decode import decode_message
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
 from adsb.output import (
@@ -107,7 +107,7 @@ def _decode(args: argparse.Namespace) -> int:
         for d in demodulate(chunks, KnownAddresses()):
             line = avr_line(d.message)
             if not args.raw:
-                line += "\n  " + describe(d, decode_extended_squitter(d.message))
+                line += "\n  " + describe(d, decode_message(d.message))
             print(line, flush=args.stdin)  # live, each message as it comes
             by_df[d.message.df] += 1
             corrected += d.message.corrected_bit is not None

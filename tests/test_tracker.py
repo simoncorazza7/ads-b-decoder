@@ -3,8 +3,9 @@
 import math
 
 import pytest
+from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 
-from adsb.decode import decode_extended_squitter
+from adsb.decode import decode_message
 from adsb.decode.position import cpr_global, cpr_local
 from adsb.demod import Demodulated, Progress
 from adsb.encode import encode_all_call, encode_extended_squitter
@@ -46,7 +47,7 @@ def feed(
     tracker: Tracker, msg: int, t_s: float, nbits: int = 112, rssi: float = -20.0
 ) -> Fix | None:
     d = received(msg, t_s, nbits, rssi)
-    return tracker.update(d, decode_extended_squitter(d.message))
+    return tracker.update(d, decode_message(d.message))
 
 
 def position(lat: float, lon: float, *, odd: bool, alt_ft: float = 38000, icao: int = ICAO) -> int:
@@ -355,3 +356,35 @@ def test_the_receiver_is_not_used_for_a_track_far_from_it() -> None:
     first = fix_pair(tracker, *far, 1.0)
     assert first is not None
     assert feed(tracker, position(*far, odd=False), first.t_s + LOCAL_REF_MAX_AGE_S + 5) is None
+
+
+# --- Replies with address/parity (stretch goal 2) ------------------------------------
+
+
+def test_replies_give_altitude_and_squawk_without_ads_b() -> None:
+    # An aircraft with no ADS-B: its address confirmed by DF11 squitters, then
+    # interrogated for altitude (DF4) and identity (DF5).
+    tracker = Tracker()
+    feed(tracker, encode_all_call(ICAO), 0.1, nbits=56)
+    feed(tracker, encode_reply(4, ICAO, encode_ac13(23_400)), 0.2, nbits=56)
+    feed(tracker, encode_reply(5, ICAO, encode_id13("7000")), 0.3, nbits=56)
+    a = tracker.aircraft[ICAO]
+    assert (a.alt_baro_ft, a.squawk, a.position, a.messages) == (23_400, "7000", None, 3)
+
+
+def test_the_latest_altitude_wins() -> None:
+    # ADS-B and the altitude replies read the same barometric encoder.
+    tracker = Tracker()
+    feed(tracker, position(*NEAR, odd=False, alt_ft=38_000), 1.0)
+    assert tracker.aircraft[ICAO].alt_baro_ft == 38_000
+    feed(tracker, encode_reply(20, ICAO, encode_ac13(37_975)), 2.0)
+    assert tracker.aircraft[ICAO].alt_baro_ft == 37_975
+    feed(tracker, position(*NEAR, odd=True, alt_ft=38_000), 3.0)
+    assert tracker.aircraft[ICAO].alt_baro_ft == 38_000
+
+
+def test_an_unreadable_reply_altitude_changes_nothing() -> None:
+    tracker = Tracker()
+    feed(tracker, encode_reply(4, ICAO, encode_ac13(23_400)), 0.2, nbits=56)
+    feed(tracker, encode_reply(4, ICAO, 1 << (13 - 7)), 0.3, nbits=56)  # M = 1: metres
+    assert tracker.aircraft[ICAO].alt_baro_ft == 23_400

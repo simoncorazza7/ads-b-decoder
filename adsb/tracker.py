@@ -42,9 +42,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from adsb.bits import bits
-from adsb.decode import EsPayload, decode_extended_squitter
+from adsb.decode import Payload, decode_message
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
+from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated, Progress
 
@@ -98,6 +99,7 @@ class Aircraft:
     callsign: str | None = None
     category: str | None = None
     alt_baro_ft: int | None = None
+    squawk: str | None = None
     gs_kt: float | None = None
     track_deg: float | None = None
     baro_rate_fpm: int | None = None
@@ -129,9 +131,11 @@ class Tracker:
         self.aircraft: dict[int, Aircraft] = {}
         self.messages = 0  # every message accepted, for aircraft.json's top level
 
-    def update(self, d: Demodulated, payload: EsPayload | None) -> Fix | None:
-        """Take one accepted message (and its decoded ME, if any). Returns the fix it
-        produced, if it was a position message that passed the policy."""
+    def update(self, d: Demodulated, payload: Payload | None) -> Fix | None:
+        """Take one accepted message (and what it carries, if decoded: decode_message).
+        Returns the fix it produced, if it was a position message that passed the
+        policy. Altitude from ADS-B and from replies is the same barometric encoder's
+        reading, so the latest of either is kept."""
         m = d.message
         key = m.icao
         if m.df == 18 and bits(m.raw, m.nbits, 6, 8) == 1:
@@ -158,6 +162,11 @@ class Tracker:
             if payload.alt_baro_ft is not None:
                 aircraft.alt_baro_ft = payload.alt_baro_ft
             return self._position(aircraft, payload, d.t_s)
+        elif isinstance(payload, ReplyAltitude):
+            if payload.alt_baro_ft is not None:
+                aircraft.alt_baro_ft = payload.alt_baro_ft
+        elif isinstance(payload, Identity):
+            aircraft.squawk = payload.squawk
         return None
 
     def expire(self, now_s: float) -> None:
@@ -281,7 +290,7 @@ def replay(
         reached = max(reached, event.t_s)
         snapshots_up_to(event.t_s)
         if not isinstance(event, Progress):
-            tracker.update(event, decode_extended_squitter(event.message))
+            tracker.update(event, decode_message(event.message))
     end = reached if end_s is None else end_s
     snapshots_up_to(end)
     if last != end:

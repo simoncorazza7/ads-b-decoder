@@ -13,11 +13,16 @@ Everything else returns None for now: TC 0 (no position), surface position
 
 DF18 is decoded only for CF 0 and 1, the ADS-B devices that use the same ME
 formats as DF17. TIS-B and ADS-R (CF 2-7) are not decoded yet.
+
+`decode_message` is the one to call for any accepted message: extended
+squitters as above, and the replies with address/parity, whose altitude or
+identity code decode/surveillance.py reads.
 """
 
 from adsb.bits import bits, me_bits
 from adsb.decode.ident import Identification, decode_identification
 from adsb.decode.position import BARO_TCS, GNSS_TCS, AirbornePosition, decode_airborne_position
+from adsb.decode.surveillance import Identity, ReplyAltitude, decode_reply
 from adsb.decode.velocity import AirVelocity, GroundVelocity, decode_velocity
 from adsb.message import Message
 
@@ -26,6 +31,7 @@ VELOCITY_TC = 19
 DF18_ADSB_CFS = (0, 1)
 
 EsPayload = Identification | AirbornePosition | GroundVelocity | AirVelocity
+Payload = EsPayload | ReplyAltitude | Identity
 
 
 def decode_extended_squitter(msg: Message) -> EsPayload | None:
@@ -44,3 +50,10 @@ def decode_extended_squitter(msg: Message) -> EsPayload | None:
     if tc == VELOCITY_TC:
         return decode_velocity(msg.raw)
     return None
+
+
+def decode_message(msg: Message) -> Payload | None:
+    """Decode what an accepted message carries, or return None if unsupported."""
+    if msg.df in (17, 18):
+        return decode_extended_squitter(msg)
+    return decode_reply(msg)
