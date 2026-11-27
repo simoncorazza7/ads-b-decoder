@@ -1,0 +1,121 @@
+# ADS-B Decoder
+
+A from-scratch 1090 MHz ADS-B / Mode S decoder in Python. Raw radio samples from an
+RTL-SDR go in; a live aircraft table, a dump1090-compatible `aircraft.json` feed and a
+web map come out.
+
+![The web map replaying a synthetic scenario](docs/m7_map.jpg)
+
+## Why I built it
+
+I come from a commercial aviation background, and I've always been into flight
+tracking. Apps like Flightradar24 show you where every aircraft is, but not *how* they
+know. I wanted to understand that from the ground up: what an aircraft actually
+transmits, how a cheap USB radio hears it, and how a stream of radio pulses becomes a
+callsign, an altitude and a position on a map.
+
+So instead of installing dump1090, I wrote my own decoder: every step from the raw
+samples to the map, explained in the code and checked against the established tools.
+
+## What it does
+
+- **Demodulates the signal:** finds Mode S preambles in raw 2 MS/s I/Q samples, slices
+  the bits, checks the CRC-24 and fixes single-bit errors.
+- **Decodes the messages:** identification, airborne position (CPR, global and local
+  decoding), velocity, altitude (including old Gillham-coded transponders), squawk
+  codes, emergency status, autopilot settings, and replies to ground radar.
+- **Gets weather from aircraft:** from Comm-B replies it works out wind and outside air
+  temperature at the aircraft's altitude, using NOAA's World Magnetic Model for the
+  heading correction.
+- **Tracks aircraft:** an aircraft table with position sanity checks and expiry.
+- **Shows them:** a terminal table, and a Leaflet web map with rotated icons, trails,
+  range rings and the receiver's coverage outline.
+- **Feeds other software:** dump1090-style `aircraft.json` (for LED flight displays and
+  similar), antirez's older `data.json`, and SBS-1 on port 30003 (for Virtual Radar
+  Server and friends).
+- **Makes its own test signals:** a synthesiser writes realistic radio files with
+  noise, timing and frequency errors, so everything could be built before buying any
+  hardware.
+
+It only ever receives. Nothing here transmits.
+
+## Built with Claude
+
+I built this together with [Claude Code](https://claude.com/claude-code), Anthropic's
+AI coding assistant, as a way to learn the protocol rather than just get a result.
+The ground rules are in [CLAUDE.md](CLAUDE.md), and they shaped the whole project:
+
+- **Plan, then build.** The work was split into milestones (M0–M8). Each one started
+  with a short plan that I approved before any code was written.
+- **Tests first.** Anything that touches bits got unit tests before the code, plus
+  property-based tests with Hypothesis. The suite now has over 1,000 tests.
+- **Referees decide what's correct.** [pyModeS](https://github.com/junzis/pyModeS) is
+  the referee for field decoding and antirez's
+  [dump1090](https://github.com/antirez/dump1090) for demodulation. When we disagreed,
+  our code was fixed. Expected values were never edited to make a test pass.
+- **Explain the tricky parts.** CPR, CRC syndromes, Gillham altitude and the
+  demodulator heuristics each have a docstring explaining the idea and pointing to the
+  reference.
+- **Small, green commits**, each saying what changed and why.
+
+Working this way turned up some real findings. For example, antirez's dump1090 skips
+the last partial buffer of a file given with `--ifile`, which had silently cut the
+reference message list for the test recording from 284 messages to 217
+([tests/golden/README.md](tests/golden/README.md)).
+
+## Results
+
+| Check | Result |
+|---|---|
+| Messages from the reference recording (`modes1.bin`) that dump1090 decodes | 284 of 284 recovered |
+| Messages decoded from synthetic files at 20 dB SNR | 99.9% ([docs/m4_synthetic.md](docs/m4_synthetic.md)) |
+| Tracked positions against ground truth in a synthetic scenario | within 3.6 m |
+| Speed on my laptop (needs 2 MS/s for real time) | 17.6 MS/s ([docs/m6_benchmark.md](docs/m6_benchmark.md)) |
+
+![Decode rate against signal-to-noise ratio](docs/decode_rate_vs_snr.png)
+
+## Status
+
+Milestones M0–M7 are done, and stretch goals 1–7 are built. M8, an hour of live
+reception, is waiting for hardware: an RTL-SDR dongle and a 1090 MHz antenna.
+
+## Quick start
+
+Needs Python 3.11 or newer. On Windows:
+
+```
+py -3.14 -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev,fast]"
+pytest -q
+```
+
+Get the test recording `modes1.bin` as [data/README.md](data/README.md) describes, then:
+
+```
+python -m adsb decode --ifile data/modes1.bin       # every message, decoded
+python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
+python -m adsb run --ifile data/scenario.bin --json public/data --realtime --receiver 52.0,4.5
+python -m adsb serve                                # in a second terminal: http://127.0.0.1:8080/
+```
+
+With an RTL-SDR (`pip install -e ".[sdr]"` plus the driver):
+
+```
+python -m adsb run --rtlsdr --json public/data --interactive
+```
+
+Your receiver's location goes in `config.local.toml`, which is kept out of git. Copy
+`config.local.example.toml` to start.
+
+[CLAUDE.md](CLAUDE.md) has the full command list, the project layout and the protocol
+notes.
+
+## References
+
+- Junzi Sun, *The 1090 Megahertz Riddle*, free at [mode-s.org](https://mode-s.org)
+- [pyModeS](https://github.com/junzis/pyModeS), [dump1090](https://github.com/antirez/dump1090),
+  [dump1090-fa](https://github.com/flightaware/dump1090) and
+  [readsb](https://github.com/wiedehopf/readsb)
+- NOAA's [World Magnetic Model](https://www.ncei.noaa.gov/products/world-magnetic-model)
+  (coefficients in `adsb/data/`, public domain)
