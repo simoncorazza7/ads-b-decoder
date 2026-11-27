@@ -1,8 +1,11 @@
 # ADS-B Decoder
 
-A from-scratch 1090 MHz ADS-B / Mode S decoder in Python. Raw radio samples from an
-RTL-SDR go in; a live aircraft table, a dump1090-compatible `aircraft.json` feed and a
-web map come out.
+A from-scratch 1090 MHz ADS-B / Mode S decoder in Python. It takes raw radio samples
+in the format an RTL-SDR produces and turns them into an aircraft table, a
+dump1090-compatible `aircraft.json` feed and a web map.
+
+So far it has only been run on recordings and synthetic signals: I haven't built the
+receiver hardware yet.
 
 ![The web map replaying a synthetic scenario](docs/m7_map.jpg)
 
@@ -76,8 +79,13 @@ reference message list for the test recording from 284 messages to 217
 
 ## Status
 
-Milestones M0–M7 are done, and stretch goals 1–7 are built. M8, an hour of live
-reception, is waiting for hardware: an RTL-SDR dongle and a 1090 MHz antenna.
+Milestones M0–M7 are done, and stretch goals 1–7 are built. Everything so far has been
+tested on a public recording and on synthetic signals only.
+
+The next step is the physical receiver: an RTL-SDR dongle and a 1090 MHz antenna, which
+I haven't bought or built yet. M8 is to receive live for an hour with it. The code for
+reading the dongle is written, but it has only been tested against a simulated one, so
+expect some fixes once real hardware is connected.
 
 ## Quick start
 
@@ -99,7 +107,8 @@ python -m adsb run --ifile data/scenario.bin --json public/data --realtime --rec
 python -m adsb serve                                # in a second terminal: http://127.0.0.1:8080/
 ```
 
-With an RTL-SDR (`pip install -e ".[sdr]"` plus the driver):
+Once there's an RTL-SDR (`pip install -e ".[sdr]"` plus the driver; not yet tried on
+real hardware):
 
 ```
 python -m adsb run --rtlsdr --json public/data --interactive
