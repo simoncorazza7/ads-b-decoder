@@ -8,7 +8,7 @@ web map come out.
 
 ## Why I built it
 
-I come from a commercial aviation background, and I've always been into flight
+I'm passionate about commercial aviation, and I've always been into flight
 tracking. Apps like Flightradar24 show you where every aircraft is, but not *how* they
 know. I wanted to understand that from the ground up: what an aircraft actually
 transmits, how a cheap USB radio hears it, and how a stream of radio pulses becomes a
