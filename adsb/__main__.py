@@ -29,9 +29,10 @@ import numpy as np
 
 from adsb import demod, rtlsdr
 from adsb.config import load_config
-from adsb.coverage import RangeOutline
+from adsb.coverage import RangeOutline, bearing_deg
 from adsb.decode import Payload, decode_message
 from adsb.geomag import WorldMagneticModel, decimal_year
+from adsb.health import Health, SampleStats, format_health
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
 from adsb.output import (
@@ -50,7 +51,7 @@ from adsb.sbs import SbsServer, sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
-from adsb.tracker import Declination, Fix, Tracker, replay
+from adsb.tracker import METERS_PER_NM, Declination, Fix, Tracker, great_circle_m, replay
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -456,6 +457,101 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
     p.set_defaults(handler=_run)
 
 
+# --- check ----------------------------------------------------------------------
+
+
+def _check(args: argparse.Namespace) -> int:
+    """A receiver health report (adsb/health.py): the raw samples' noise floor and
+    clipping, and what was decoded from them."""
+    source = _input(args, "check")
+    if source is None:
+        return 1
+    seconds = args.seconds if args.seconds is not None else (30.0 if source.live else None)
+    try:
+        config = load_config()
+    except FileNotFoundError:
+        config = None
+    receiver = args.receiver or (config.receiver if config else None)
+    tracker = Tracker(receiver=receiver)
+    stats = SampleStats()
+    by_df: Counter[int] = Counter()
+    rssi: list[float] = []
+    heard: set[int] = set()
+    placed: set[int] = set()
+    corrected = 0
+    farthest: tuple[float, float] | None = None
+
+    def on_message(d: demod.Demodulated, payload: Payload | None, fix: Fix | None) -> None:
+        nonlocal corrected, farthest
+        by_df[d.message.df] += 1
+        rssi.append(d.rssi_dbfs)
+        heard.add(d.message.icao)
+        corrected += d.message.corrected_bit is not None
+        if fix is not None:
+            placed.add(d.message.icao)
+            if receiver is not None:
+                nm = great_circle_m(*receiver, fix.lat_deg, fix.lon_deg) / METERS_PER_NM
+                if farthest is None or nm > farthest[0]:
+                    farthest = (nm, bearing_deg(*receiver, fix.lat_deg, fix.lon_deg))
+
+    chunks = stats.watch(_first_seconds(source.chunks, seconds))
+    events = _demodulator(args, "check")(chunks, KnownAddresses(), progress=True)
+    try:
+        replay(events, tracker, interval_s=1.0, on_snapshot=lambda now: None, on_message=on_message)
+    except KeyboardInterrupt:
+        pass  # report what was measured so far
+    finally:
+        source.close()
+    health = Health(
+        seconds=stats.samples / SAMPLE_RATE_HZ,
+        noise_floor_dbfs=stats.noise_floor_dbfs,
+        clipped_fraction=stats.clipped_fraction,
+        messages=sum(by_df.values()),
+        corrected=corrected,
+        by_df=dict(by_df),
+        rssi_dbfs=rssi,
+        aircraft=len(heard),
+        placed=len(placed),
+        farthest=farthest,
+    )
+    print(format_health(health, _describe_source(args)))
+    return 0
+
+
+def _first_seconds(chunks: Iterable[Chunk], seconds: float | None) -> Iterator[Chunk]:
+    """The chunks whose own samples start within the first `seconds` (all if None)."""
+    limit = None if seconds is None else round(seconds * SAMPLE_RATE_HZ)
+    for chunk in chunks:
+        if limit is not None and chunk.start + chunk.first_owned >= limit:
+            return
+        yield chunk
+
+
+def _describe_source(args: argparse.Namespace) -> str:
+    if args.rtlsdr:
+        return f"the RTL-SDR (gain {args.gain}, {args.ppm} ppm)"
+    return "standard input" if args.stdin else str(args.ifile)
+
+
+def _add_check(sub: argparse._SubParsersAction) -> None:
+    text = "Report on a receiver's health: noise floor, clipping, messages and aircraft."
+    p = sub.add_parser("check", help=text, description=text)
+    _add_input(p)
+    p.add_argument(
+        "--seconds",
+        type=float,
+        help="how much signal to measure (default: 30 s live, a whole file)",
+    )
+    p.add_argument(
+        "--receiver",
+        type=_lat_lon,
+        metavar="LAT,LON",
+        help="receiver location, for the farthest range (default: config.local.toml)",
+    )
+    _add_reference_flag(p)
+    p.set_defaults(handler=_check)
+
+
 # --- synth --------------------------------------------------------------------
 
 
@@ -661,6 +757,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_decode(sub)
     _add_run(sub)
+    _add_check(sub)
     _add_synth(sub)
     _add_serve(sub)
 
