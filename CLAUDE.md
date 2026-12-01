@@ -432,7 +432,9 @@ hour of signal through it. Then `--rtlsdr` (`adsb/rtlsdr.py`): the dongle read d
 pyrtlsdr, at maximum gain unless told otherwise, with no pipe; tested with a fake dongle that
 must give the same messages as the file. `docs/m8_live.py` runs the live hour and judges it: no
 crash, every minute reported with messages, and no minute below a quarter of the median.
-Still to do with the dongle: run it.
+Still to do with the dongle: run it. `docs/hardware/README.md` is the staged guide to
+getting there (buy, bring-up, gain, antenna, install), with `adsb check`, `adsb record`,
+`docs/gain_sweep.py` and `docs/signal_plot.py` as its tools.
 
 Done when:
 - [ ] It runs live for an hour without crashing, with a steady message rate.

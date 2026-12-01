@@ -87,6 +87,10 @@ I haven't bought or built yet. M8 is to receive live for an hour with it. The co
 reading the dongle is written, but it has only been tested against a simulated one, so
 expect some fixes once real hardware is connected.
 
+[docs/hardware/README.md](docs/hardware/README.md) is the plan for that: what to buy,
+then bring-up, gain, antenna and installation, each stage with a tool that measures it
+(`adsb check`, `adsb record`, a gain sweep and a signal plot) and a way to know it worked.
+
 ## Quick start
 
 Needs Python 3.11 or newer. On Windows:
