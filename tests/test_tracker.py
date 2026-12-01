@@ -19,6 +19,7 @@ from adsb.encode.commb import (
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me, cpr_encode
 from adsb.encode.status import aircraft_status_me, operational_status_me, target_state_me
+from adsb.encode.surface import surface_position_me
 from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.encode.velocity import air_velocity_me, ground_velocity_me
 from adsb.message import check_message
@@ -564,3 +565,63 @@ def test_an_ambiguous_report_is_dropped_without_state() -> None:
     feed(tracker, comm_b(20, track_and_turn_mb(TrackAndTurn(None, None, 300, None, 320))), 1.0)
     a = tracker.aircraft[ICAO]
     assert (a.tas_kt, a.mach, a.alt_baro_ft) == (None, None, 35_000)
+
+
+# --- Surface positions (TC 5-8) -------------------------------------------------------
+
+AIRPORT = (52.3105, 4.7683)  # a public test location on the ground
+
+
+def surface(lat: float, lon: float, *, odd: bool, gs_kt=None, track_deg=None) -> int:
+    me = surface_position_me(lat, lon, odd=odd, gs_kt=gs_kt, track_deg=track_deg)
+    return encode_extended_squitter(ICAO, me, ca=4)
+
+
+def surface_pair(tracker: Tracker, lat: float, lon: float, t_s: float) -> Fix | None:
+    feed(tracker, surface(lat, lon, odd=False, gs_kt=12.0, track_deg=90.0), t_s)
+    return feed(tracker, surface(lat, lon, odd=True, gs_kt=12.0, track_deg=90.0), t_s + 1.0)
+
+
+def test_a_surface_pair_resolved_by_the_receiver_gives_a_fix() -> None:
+    tracker = Tracker(receiver=HOME)
+    fix = surface_pair(tracker, *AIRPORT, 1.0)
+    assert fix is not None and distance_m(*AIRPORT, fix.lat_deg, fix.lon_deg) < 3
+    a = tracker.aircraft[ICAO]
+    assert (a.on_ground, a.gs_kt, a.track_deg) == (True, 12.0, 90.0)
+
+
+def test_without_a_reference_a_surface_pair_gives_no_fix() -> None:
+    # A surface pair is ambiguous by multiples of 90 degrees; pyModeS also gives none.
+    tracker = Tracker()
+    assert surface_pair(tracker, *AIRPORT, 1.0) is None
+    assert tracker.aircraft[ICAO].on_ground is True
+
+
+def test_a_landing_aircraft_s_own_last_fix_resolves_its_surface_pair() -> None:
+    tracker = Tracker()  # no receiver: the last airborne fix is the reference
+    short_final = (AIRPORT[0] + 0.03, AIRPORT[1])  # 1.8 NM short of the airport
+    assert fix_pair(tracker, *short_final, 1.0) is not None
+    fix = surface_pair(tracker, *AIRPORT, 60.0)
+    assert fix is not None and distance_m(*AIRPORT, fix.lat_deg, fix.lon_deg) < 3
+
+
+def test_after_a_surface_fix_one_frame_is_enough() -> None:
+    tracker = Tracker(receiver=HOME)
+    assert surface_pair(tracker, *AIRPORT, 1.0) is not None
+    moved = (AIRPORT[0], AIRPORT[1] + 0.001)  # 68 m east, 5 s on
+    fix = feed(tracker, surface(*moved, odd=False), 7.0)
+    assert fix is not None and distance_m(*moved, fix.lat_deg, fix.lon_deg) < 3
+
+
+def test_surface_and_airborne_frames_never_pair() -> None:
+    tracker = Tracker(receiver=HOME)
+    feed(tracker, position(*AIRPORT, odd=False), 1.0)
+    assert feed(tracker, surface(*AIRPORT, odd=True), 2.0) is None
+    assert feed(tracker, position(*AIRPORT, odd=True), 3.0) is not None  # its own pair
+
+
+def test_airborne_messages_say_the_aircraft_is_off_the_ground() -> None:
+    tracker = Tracker(receiver=HOME)
+    surface_pair(tracker, *AIRPORT, 1.0)
+    feed(tracker, encode_extended_squitter(ICAO, ground_velocity_me(100, 50, vrate_fpm=1500)), 5.0)
+    assert tracker.aircraft[ICAO].on_ground is False

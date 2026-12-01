@@ -175,9 +175,17 @@ def cpr_global(
 
 
 def cpr_local(
-    lat_cpr: int, lon_cpr: int, *, odd: bool, ref_lat: float, ref_lon: float
+    lat_cpr: int,
+    lon_cpr: int,
+    *,
+    odd: bool,
+    ref_lat: float,
+    ref_lon: float,
+    surface: bool = False,
 ) -> tuple[float, float]:
-    """Decode one frame against a reference position within about 180 NM.
+    """Decode one frame against a reference position within about 180 NM, or
+    with surface=True a surface frame against one within 45 NM: surface zones
+    span 90 degrees rather than 360 (decode/surface.py).
 
     The zone index is the one that puts the aircraft nearest the reference:
 
@@ -192,12 +200,13 @@ def cpr_local(
     """
     i = int(odd)
     lat_c, lon_c = lat_cpr / CPR_SCALE, lon_cpr / CPR_SCALE
+    span = 90 if surface else 360
 
-    dlat = 360 / (60 - i)
+    dlat = span / (60 - i)
     j = math.floor(ref_lat / dlat - lat_c + 0.5)
     lat = dlat * (j + lat_c)
 
-    dlon = 360 / max(NL(lat) - i, 1)
+    dlon = span / max(NL(lat) - i, 1)
     m = math.floor(ref_lon / dlon - lon_c + 0.5)
     lon = dlon * (m + lon_c)
     return lat, (lon + 180) % 360 - 180

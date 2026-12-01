@@ -163,3 +163,11 @@ def test_the_server_sends_every_line_to_every_client() -> None:
         rest += chunk
     assert rest == b"" or only_lines(rest)
     second.close()
+
+
+def test_a_surface_position_line() -> None:
+    # Type 2: ground speed and track from the movement and track fields, on the ground.
+    f = fields(line(*from_hex("8C4841753A9A153237AEF0F275BE"), icao=0x484175,
+                    fix=Fix(52.32056052, 4.73573521, 1.0)))  # fmt: skip
+    assert (f[1], f[4]) == ("2", "484175")
+    assert f[10:] == ["", "", "17", "93", "52.32056", "4.73574", "", "", "", "", "", "-1"]

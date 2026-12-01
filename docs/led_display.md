@@ -90,9 +90,11 @@ to its cause:
   rather than file time). It needs `--realtime`: at full speed, file time would
   run far ahead of the clock.
 - **Keys we never write:** `type`, `alt_geom`, `geom_rate`, `nic`, `rc`, `nac_v`,
-  `sil_type`, `gva`, `sda`, `mlat`, `tisb`, `modea` and `modec`. We decode no
-  surface positions, so `alt_baro` is never "ground". dump1090 leaves out unknown
-  keys too, so displays should cope.
+  `sil_type`, `gva`, `sda`, `mlat`, `tisb`, `modea` and `modec`. dump1090 leaves
+  out unknown keys too, so displays should cope.
+- **On the ground,** `alt_baro` is the word "ground" rather than a number, as in
+  readsb's and dump1090-fa's files, and `data.json` gives altitude 0, as antirez's
+  did. A display that expects a number there should check for it.
 - **No `history_N.json` or `stats.json`.** `history` is 0 to say so.
 - **Aircraft without an ICAO address** (TIS-B and the like) are in
   `aircraft.json`, with `~` before `hex` as dump1090-fa marks them, but not in

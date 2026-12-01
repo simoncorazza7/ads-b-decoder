@@ -24,8 +24,8 @@ samples to the map, explained in the code and checked against the established to
 
 - **Demodulates the signal:** finds Mode S preambles in raw 2 MS/s I/Q samples, slices
   the bits, checks the CRC-24 and fixes single-bit errors.
-- **Decodes the messages:** identification, airborne position (CPR, global and local
-  decoding), velocity, altitude (including old Gillham-coded transponders), squawk
+- **Decodes the messages:** identification, airborne and surface position (CPR, global
+  and local decoding), velocity, altitude (including old Gillham-coded transponders), squawk
   codes, emergency status, autopilot settings, and replies to ground radar.
 - **Gets weather from aircraft:** from Comm-B replies it works out wind and outside air
   temperature at the aircraft's altitude, using NOAA's World Magnetic Model for the

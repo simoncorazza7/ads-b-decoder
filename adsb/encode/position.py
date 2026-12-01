@@ -7,8 +7,10 @@ from adsb.decode.position import BARO_TCS, CPR_SCALE, NL
 from adsb.encode.altitude import encode_ac12
 
 
-def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
-    """Return (LAT-CPR, LON-CPR) for a position, as an even or odd frame.
+def cpr_encode(lat: float, lon: float, *, odd: bool, surface: bool = False) -> tuple[int, int]:
+    """Return (LAT-CPR, LON-CPR) for a position, as an even or odd frame; with
+    surface=True for a surface position, whose zones span 90 degrees, not 360
+    (decode/surface.py).
 
     i = 0 even, 1 odd:
 
@@ -33,11 +35,12 @@ def cpr_encode(lat: float, lon: float, *, odd: bool) -> tuple[int, int]:
     if not -90 <= lat <= 90:
         raise ValueError(f"latitude {lat} is outside -90 to 90")
     i = int(odd)
-    dlat = 360 / (60 - i)
+    span = 90 if surface else 360
+    dlat = span / (60 - i)
     zone, rem = divmod(lat, dlat)
     yz = math.floor(CPR_SCALE * rem / dlat + 0.5)
     rlat = dlat * (yz / CPR_SCALE + zone)
-    dlon = 360 / max(NL(rlat) - i, 1)
+    dlon = span / max(NL(rlat) - i, 1)
     xz = math.floor(CPR_SCALE * (lon % dlon) / dlon + 0.5)
     return yz % CPR_SCALE, xz % CPR_SCALE
 

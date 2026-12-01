@@ -46,6 +46,7 @@ from adsb.decode import Payload
 from adsb.decode.commb import CommB
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition
+from adsb.decode.surface import SurfacePosition
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
@@ -118,6 +119,11 @@ def sbs_line(
         altitude = str(payload.alt_baro_ft)
     if isinstance(payload, GroundVelocity) and payload.gs_kt is not None:
         gs, track = f"{payload.gs_kt:.0f}", f"{payload.track_deg:.0f}"
+    if isinstance(payload, SurfacePosition):  # movement and ground track, each if valid
+        if payload.gs_kt is not None:
+            gs = f"{payload.gs_kt:.0f}"
+        if payload.track_deg is not None:
+            track = f"{payload.track_deg:.0f}"
     if isinstance(payload, GroundVelocity | AirVelocity) and payload.vrate_fpm is not None:
         rate = str(payload.vrate_fpm)
     if fix is not None:

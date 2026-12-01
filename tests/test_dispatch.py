@@ -58,13 +58,13 @@ def test_dispatch_returns_the_type_decoders_result() -> None:
     assert decoded == Identification(tc=4, category=0, callsign="KLM1023")
 
 
-@pytest.mark.parametrize("tc", [*range(1, 5), *range(9, 19), 19, *range(20, 23)])
+@pytest.mark.parametrize("tc", [*range(1, 5), *range(5, 9), *range(9, 19), 19, *range(20, 23)])
 def test_supported_type_codes(tc: int) -> None:
     subtype = 1 if tc == 19 else 0
     assert decode_extended_squitter(es_with_tc(tc, subtype=subtype)) is not None
 
 
-@pytest.mark.parametrize("tc", [0, 5, 6, 7, 8, *range(23, 28), 30])
+@pytest.mark.parametrize("tc", [0, *range(23, 28), 30])
 def test_unsupported_type_codes_return_none(tc: int) -> None:
     assert decode_extended_squitter(es_with_tc(tc)) is None
 

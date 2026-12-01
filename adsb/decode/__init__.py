@@ -4,6 +4,7 @@
 and hands its ME field to the decoder for its type code (ME bits 1-5):
 
     1-4     identification          decode/ident.py
+    5-8     surface position        decode/surface.py
     9-18    airborne position       decode/position.py (barometric altitude)
     19      airborne velocity       decode/velocity.py
     20-22   airborne position       decode/position.py (GNSS height, undecoded)
@@ -11,8 +12,8 @@ and hands its ME field to the decoder for its type code (ME bits 1-5):
     29      target state, status    decode/status.py (subtype 1, DO-260B)
     31      operational status      decode/status.py
 
-Everything else returns None for now: TC 0 (no position), surface position
-(5-8), TC 23-27 and 30, and the subtypes decode/status.py leaves undecoded.
+Everything else returns None for now: TC 0 (no position), TC 23-27 and 30,
+and the subtypes decode/status.py leaves undecoded.
 
 DF18 is decoded only for CF 0 and 1, the ADS-B devices that use the same ME
 formats as DF17. TIS-B and ADS-R (CF 2-7) are not decoded yet.
@@ -36,6 +37,7 @@ from adsb.decode.status import (
     decode_operational_status,
     decode_target_state,
 )
+from adsb.decode.surface import SURFACE_TCS, SurfacePosition, decode_surface_position
 from adsb.decode.surveillance import Identity, ReplyAltitude, decode_reply
 from adsb.decode.velocity import AirVelocity, GroundVelocity, decode_velocity
 from adsb.message import Message
@@ -48,6 +50,7 @@ DF18_ADSB_CFS = (0, 1)
 EsPayload = (
     Identification
     | AirbornePosition
+    | SurfacePosition
     | GroundVelocity
     | AirVelocity
     | AircraftStatus
@@ -69,6 +72,8 @@ def decode_extended_squitter(msg: Message) -> EsPayload | None:
     tc = me_bits(msg.raw, 1, 5)
     if tc in IDENT_TCS:
         return decode_identification(msg.raw)
+    if tc in SURFACE_TCS:
+        return decode_surface_position(msg.raw)
     if tc in BARO_TCS or tc in GNSS_TCS:
         return decode_airborne_position(msg.raw)
     if tc == VELOCITY_TC:

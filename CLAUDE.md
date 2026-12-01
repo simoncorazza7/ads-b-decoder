@@ -89,7 +89,8 @@ adsb/
   message.py      Message dataclass; DF, length, ICAO; CRC policy per DF
   bits.py         1-indexed bit-field helpers
   decode/         ident.py, altitude.py, position.py (CPR), velocity.py, status.py (TC 28/29/31),
-                  surveillance.py (DF0/4/5/16/20/21), commb.py (Comm-B registers and their inference)
+                  surveillance.py (DF0/4/5/16/20/21), commb.py (Comm-B registers and their inference),
+                  surface.py (TC 5-8: movement, ground track, surface CPR)
   encode/         encoders for the same message types
   meteo.py        wind and temperature from Comm-B speeds and heading
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF
@@ -245,6 +246,10 @@ Position policy:
     rejections in a row reset the track; fixes beyond `max_range_nm` of a known receiver are refused.
   - A track whose last fix is older than 30 s resumes from one frame decoded against the receiver,
     if that fix was within 150 NM of it. The receiver never gives a first fix.
+  - Surface positions (TC 5-8, `adsb/decode/surface.py`): the same policy with their own frames,
+    never paired with airborne ones. Surface CPR zones span 90 degrees, so a pair needs a reference
+    to choose among answers 90 degrees apart: the aircraft's last fix, else the receiver (none: no
+    fix, as pyModeS). A lone surface frame decodes against a fix at most 30 s old (within 45 NM).
 
 **Velocity (TC 19).** The subtype is in ME 6–8.
 

@@ -56,3 +56,8 @@ def test_page_tells_live_time_from_file_time() -> None:
     # Live, "now" is Unix time (as readsb's is); replaying a file, it is time into the file.
     text = page()
     assert "data.now > 1e9" in text and "file time" in text
+
+
+def test_page_shows_an_aircraft_on_the_ground() -> None:
+    # readsb, and so aircraft.json, puts "ground" in alt_baro for a surface position.
+    assert 'a.alt_baro === "ground"' in page()

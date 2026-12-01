@@ -46,6 +46,7 @@ from adsb.decode.commb import CommB, candidates
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
+from adsb.decode.surface import SurfacePosition
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
@@ -72,6 +73,13 @@ def _payload(message: Message, payload: Payload | None) -> str:
         frame = "odd" if payload.cpr_odd else "even"
         return (
             f"position {frame} {_value(payload.alt_baro_ft, 'd')} ft"
+            f" cpr {payload.lat_cpr},{payload.lon_cpr}"
+        )
+    if isinstance(payload, SurfacePosition):
+        frame = "odd" if payload.cpr_odd else "even"
+        gs, track = _value(payload.gs_kt, ".1f"), _value(payload.track_deg, ".1f")
+        return (
+            f"surface position {frame} gs {gs} kt track {track}"
             f" cpr {payload.lat_cpr},{payload.lon_cpr}"
         )
     if isinstance(payload, GroundVelocity):
@@ -131,7 +139,9 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
     entry: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
     if a.callsign is not None:
         entry["flight"] = a.callsign.ljust(8)
-    if a.alt_baro_ft is not None:
+    if a.on_ground:
+        entry["alt_baro"] = "ground"  # readsb's word for an aircraft on the ground
+    elif a.alt_baro_ft is not None:
         entry["alt_baro"] = a.alt_baro_ft
     if a.gs_kt is not None:
         entry["gs"] = round(a.gs_kt, 1)
@@ -227,7 +237,8 @@ def legacy_data_json(tracker: Tracker) -> str:
         entries.append(
             f'{{"hex":"{key:06x}", "flight":{json.dumps(flight)}, '
             f'"lat":{a.position.lat_deg:f}, "lon":{a.position.lon_deg:f}, '
-            f'"altitude":{a.alt_baro_ft or 0}, "track":{_antirez_degrees(a.track_deg)}, '
+            f'"altitude":{0 if a.on_ground else a.alt_baro_ft or 0},'
+            f' "track":{_antirez_degrees(a.track_deg)}, '
             f'"speed":{speed}}}'
         )
     body = ",\n".join(entries) + "\n" if entries else ""
@@ -432,7 +443,7 @@ def render_table(tracker: Tracker, now_s: float) -> str:
     for key in sorted(tracker.aircraft):
         a = tracker.aircraft[key]
         address = ("~" if key & NON_ICAO else "") + f"{key & 0xFFFFFF:06X}"
-        alt = "" if a.alt_baro_ft is None else str(a.alt_baro_ft)
+        alt = "ground" if a.on_ground else "" if a.alt_baro_ft is None else str(a.alt_baro_ft)
         gs = "" if a.gs_kt is None else f"{a.gs_kt:.0f}"
         track = "" if a.track_deg is None else f"{a.track_deg:.0f}"
         lat = "" if a.position is None else f"{a.position.lat_deg:.4f}"

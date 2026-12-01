@@ -127,10 +127,17 @@ function inEmergency(a) {
   return Boolean(a.emergency) && a.emergency !== "none";
 }
 
+function altitudeText(a) {
+  // A number of feet, or readsb's "ground" for an aircraft on the ground.
+  if (a.alt_baro === "ground") return "on the ground";
+  return Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : null;
+}
+
 function labelText(a) {
   const name = (a.flight || "").trim() || a.hex.toUpperCase();
   const lines = [name];
-  if (Number.isFinite(a.alt_baro)) lines.push(`${a.alt_baro} ft`);
+  const altitude = altitudeText(a);
+  if (altitude) lines.push(altitude);
   if (inEmergency(a)) lines.push(`EMERGENCY: ${a.emergency}`);
   return lines.join("\n");
 }
@@ -156,7 +163,7 @@ function detailsTable(a) {
     ["Callsign", (a.flight || "").trim() || "-"],
     ["Squawk", a.squawk || "-"],
     ["Emergency", a.emergency || "-"],
-    ["Altitude", Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : "-"],
+    ["Altitude", altitudeText(a) || "-"],
     ["Ground speed", Number.isFinite(a.gs) ? `${a.gs} kt` : "-"],
     ["Track", Number.isFinite(a.track) ? `${a.track}°` : "-"],
     ["Vertical rate", Number.isFinite(a.baro_rate) ? `${a.baro_rate} ft/min` : "-"],

@@ -165,3 +165,16 @@ def test_modes1_agrees_with_antirez_but_for_its_speed_and_pair_order(ours: str) 
     assert odd_decides is not None and even_decides is not None
     assert (f"{b['lat']:f}", f"{b['lon']:f}") == tuple(f"{x:f}" for x in odd_decides)
     assert (f"{a['lat']:f}", f"{a['lon']:f}") == tuple(f"{x:f}" for x in even_decides)
+
+
+def test_an_aircraft_on_the_ground_is_at_altitude_0() -> None:
+    # As antirez sets it for a surface position.
+    from adsb.encode.surface import surface_position_me
+
+    tracker = Tracker(receiver=(52.0, 4.5))
+    fly(tracker, 0x4840D6, 1.0)  # 38,000 ft
+    for i, odd in enumerate((False, True)):
+        me = surface_position_me(52.3105, 4.7683, odd=odd, gs_kt=12.0, track_deg=90.0)
+        feed(tracker, encode_extended_squitter(0x4840D6, me, ca=4), 30.0 + i)
+    (a,) = json.loads(legacy_data_json(tracker))
+    assert (a["altitude"], a["speed"], a["track"]) == (0, 12, 90)

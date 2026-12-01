@@ -477,3 +477,36 @@ def test_comm_b_summaries(df: int, mb: int, expected: str) -> None:
     message = check_message(encode_reply(df, ICAO, code, mb=mb), 112, frozenset({ICAO}))
     d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
     assert describe(d, decode_message(message)).endswith(f"DF{df} 4840D6 {expected}")
+
+
+# --- Surface positions (TC 5-8) -------------------------------------------------------
+
+
+def on_the_ground() -> Tracker:
+    """4840D6 taxiing at 12 kt, track 90, with a surface fix (receiver at HOME)."""
+    from adsb.encode.surface import surface_position_me
+
+    tracker = Tracker(receiver=(52.0, 4.5))
+    for i, odd in enumerate((False, True)):
+        me = surface_position_me(52.3105, 4.7683, odd=odd, gs_kt=12.0, track_deg=90.0)
+        message = check_message(encode_extended_squitter(0x4840D6, me, ca=4), 112, frozenset())
+        d = Demodulated(round(2e6 * (1 + i)), 0.0, 1.0 + i, message, -20.0, 10.0)
+        tracker.update(d, decode_extended_squitter(message))
+    return tracker
+
+
+def test_aircraft_json_says_ground_as_readsb_does() -> None:
+    (a,) = aircraft_json(on_the_ground(), 3.0)["aircraft"]
+    assert (a["alt_baro"], a["gs"], a["track"]) == ("ground", 12.0, 90.0)
+    assert abs(a["lat"] - 52.3105) < 1e-4 and abs(a["lon"] - 4.7683) < 1e-4
+
+
+def test_the_table_says_ground() -> None:
+    row = render_table(on_the_ground(), 3.0).splitlines()[-1]
+    assert "4840D6" in row and "ground" in row
+
+
+def test_describe_a_surface_position() -> None:
+    d = demodulated("8C4841753A9A153237AEF0F275BE")
+    line = describe(d, decode_extended_squitter(d.message))
+    assert line.endswith("DF17 484175 surface position odd gs 17.0 kt track 92.8 cpr 39195,110320")

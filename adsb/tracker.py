@@ -31,6 +31,17 @@ CLAUDE.md's policy, with the details agreed for M5:
 - After MAX_REJECTIONS (3) rejected fixes in a row, the position is dropped and
   the next one must again be a global first fix, so a single bad fix can't lock
   an aircraft out.
+- Surface positions (TC 5-8, decode/surface.py) follow the same policy with
+  their own frames, never paired with airborne ones. A surface pair is
+  ambiguous by multiples of 90 degrees, so its decode needs a reference: the
+  aircraft's last fix (a landing aircraft's last airborne one, say), or else
+  the receiver. Without either it gives no fix, as pyModeS gives none without a
+  surface reference. The reference only chooses among answers thousands of km
+  apart; the pair itself fixes the position. A lone surface frame decodes
+  against the last fix if that is at most LOCAL_REF_MAX_AGE_S old (then well
+  within the 45 NM surface local decoding needs), never against the receiver.
+- A surface position puts the aircraft on the ground; an airborne position or
+  velocity, in the air.
 
 An aircraft is forgotten after expiry_s (60 s) without any message. Times are
 message times: sample index / 2 MS/s for files, so a replay is deterministic.
@@ -56,6 +67,7 @@ from adsb.decode.commb import (
 from adsb.decode.ident import INVALID_CHAR, Identification
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
+from adsb.decode.surface import SurfacePosition, cpr_surface_global
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated, Progress
@@ -153,6 +165,9 @@ class Aircraft:
     baro_rate_fpm: int | None = None
     even: CprFrame | None = None
     odd: CprFrame | None = None
+    surface_even: CprFrame | None = None  # surface frames, never paired with airborne ones
+    surface_odd: CprFrame | None = None
+    on_ground: bool | None = None  # from the latest position or velocity message
     position: Fix | None = None
     rejections: int = 0
 
@@ -208,13 +223,22 @@ class Tracker:
                 aircraft.callsign = payload.callsign
             aircraft.category = f"{CATEGORY_SET[payload.tc]}{payload.category}"
         elif isinstance(payload, GroundVelocity):
+            aircraft.on_ground = False
             if payload.gs_kt is not None:
                 aircraft.gs_kt, aircraft.track_deg = payload.gs_kt, payload.track_deg
             self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
         elif isinstance(payload, AirVelocity):
+            aircraft.on_ground = False
             self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
-        elif isinstance(payload, AirbornePosition):
-            if payload.alt_baro_ft is not None:
+        elif isinstance(payload, AirbornePosition | SurfacePosition):
+            surface = isinstance(payload, SurfacePosition)
+            aircraft.on_ground = surface
+            if surface:
+                if payload.gs_kt is not None:
+                    aircraft.gs_kt = payload.gs_kt
+                if payload.track_deg is not None:
+                    aircraft.track_deg = payload.track_deg
+            elif payload.alt_baro_ft is not None:
                 aircraft.alt_baro_ft = payload.alt_baro_ft
             fix = self._position(aircraft, payload, d.t_s)
             if fix is not None and self.on_fix is not None:
@@ -364,24 +388,38 @@ class Tracker:
         if source == "BARO" and vrate_fpm is not None:
             aircraft.baro_rate_fpm = vrate_fpm
 
-    def _position(self, aircraft: Aircraft, pos: AirbornePosition, t_s: float) -> Fix | None:
+    def _position(
+        self, aircraft: Aircraft, pos: AirbornePosition | SurfacePosition, t_s: float
+    ) -> Fix | None:
+        surface = isinstance(pos, SurfacePosition)
         frame = CprFrame(pos.lat_cpr, pos.lon_cpr, t_s)
-        other = aircraft.even if pos.cpr_odd else aircraft.odd
-        if pos.cpr_odd:
-            aircraft.odd = frame
-        else:
-            aircraft.even = frame
+        # Airborne and surface frames are kept apart: they never make a pair.
+        even_slot, odd_slot = ("surface_even", "surface_odd") if surface else ("even", "odd")
+        other = getattr(aircraft, even_slot if pos.cpr_odd else odd_slot)
+        setattr(aircraft, odd_slot if pos.cpr_odd else even_slot, frame)
 
+        last = aircraft.position
         candidate, from_pair = None, False
         if other is not None and t_s - other.t_s <= PAIR_WINDOW_S:
             even, odd = (other, frame) if pos.cpr_odd else (frame, other)
-            candidate = cpr_global(
-                (even.lat_cpr, even.lon_cpr), (odd.lat_cpr, odd.lon_cpr), odd_newer=pos.cpr_odd
-            )
+            even_cpr, odd_cpr = (even.lat_cpr, even.lon_cpr), (odd.lat_cpr, odd.lon_cpr)
+            if not surface:
+                candidate = cpr_global(even_cpr, odd_cpr, odd_newer=pos.cpr_odd)
+            elif (reference := self._surface_pair_reference(last)) is not None:
+                candidate = cpr_surface_global(
+                    even_cpr,
+                    odd_cpr,
+                    odd_newer=pos.cpr_odd,
+                    ref_lat=reference[0],
+                    ref_lon=reference[1],
+                )
             from_pair = candidate is not None
-        last = aircraft.position
         if candidate is None and last is not None:
-            reference = self._local_reference(last, t_s)
+            if surface:
+                fresh = t_s - last.t_s <= LOCAL_REF_MAX_AGE_S
+                reference = (last.lat_deg, last.lon_deg) if fresh else None
+            else:
+                reference = self._local_reference(last, t_s)
             if reference is not None:
                 candidate = cpr_local(
                     pos.lat_cpr,
@@ -389,6 +427,7 @@ class Tracker:
                     odd=pos.cpr_odd,
                     ref_lat=reference[0],
                     ref_lon=reference[1],
+                    surface=surface,
                 )
         if candidate is None:
             return None
@@ -405,6 +444,13 @@ class Tracker:
 
         aircraft.position, aircraft.rejections = fix, 0
         return fix
+
+    def _surface_pair_reference(self, last: Fix | None) -> tuple[float, float] | None:
+        """What chooses among a surface pair's 90-degree repeats: the aircraft's last
+        fix, however old, or else the receiver."""
+        if last is not None:
+            return last.lat_deg, last.lon_deg
+        return self.receiver
 
     def _local_reference(self, last: Fix, t_s: float) -> tuple[float, float] | None:
         """What to decode a lone frame against: the last fix if it is recent,
