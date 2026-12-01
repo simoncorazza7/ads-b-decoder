@@ -99,7 +99,11 @@ def _add_input(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="read an RTL-SDR dongle directly (needs pip install -e .[sdr] and librtlsdr)",
     )
-    dongle = p.add_argument_group("RTL-SDR, with --rtlsdr")
+    _add_dongle_options(p, "RTL-SDR, with --rtlsdr")
+
+
+def _add_dongle_options(p: argparse.ArgumentParser, title: str) -> None:
+    dongle = p.add_argument_group(title)
     dongle.add_argument(
         "--gain",
         type=_gain,
@@ -143,17 +147,24 @@ def _input(args: argparse.Namespace, command: str) -> _Input | None:
     if args.stdin:
         return _Input(read_stream(sys.stdin.buffer), live=True)
     if args.rtlsdr:
-        settings = rtlsdr.Settings(args.device_index, args.gain, args.ppm)
-        try:
-            receiver = rtlsdr.Receiver(rtlsdr.open_device(settings))
-        except rtlsdr.RtlSdrError as error:
-            print(f"adsb {command}: {error}", file=sys.stderr)
+        receiver = _open_receiver(args, command)
+        if receiver is None:
             return None
         return _Input(receiver.chunks(), live=True, dropped_blocks=lambda: receiver.dropped_blocks)
     if not args.ifile.is_file():
         print(f"adsb {command}: no such file: {args.ifile}", file=sys.stderr)
         return None
     return _Input(read_chunks(args.ifile), live=False)
+
+
+def _open_receiver(args: argparse.Namespace, command: str) -> rtlsdr.Receiver | None:
+    """The dongle, opened and tuned, or None (having said why) if it can't be."""
+    settings = rtlsdr.Settings(args.device_index, args.gain, args.ppm)
+    try:
+        return rtlsdr.Receiver(rtlsdr.open_device(settings))
+    except rtlsdr.RtlSdrError as error:
+        print(f"adsb {command}: {error}", file=sys.stderr)
+        return None
 
 
 # --- decode -------------------------------------------------------------------
@@ -552,6 +563,63 @@ def _add_check(sub: argparse._SubParsersAction) -> None:
     p.set_defaults(handler=_check)
 
 
+# --- record ---------------------------------------------------------------------
+
+
+def _record(args: argparse.Namespace) -> int:
+    """The dongle's raw bytes, exactly as received, to a file (and its settings to
+    FILE.json), for replaying and debugging offline with --ifile."""
+    if args.out.exists():
+        print(f"adsb record: {args.out} exists; not overwriting a recording", file=sys.stderr)
+        return 1
+    receiver = _open_receiver(args, "record")
+    if receiver is None:
+        return 1
+    wanted = 2 * round(args.seconds * SAMPLE_RATE_HZ)  # bytes: one I and one Q per sample
+    written = 0
+    started = datetime.now(UTC)
+    print(f"adsb record: {args.seconds:g} s to {args.out} (Ctrl+C to stop early)", file=sys.stderr)
+    receiver.start()
+    try:
+        with args.out.open("wb") as f:
+            while written < wanted and (block := receiver.read(wanted - written)):
+                f.write(block)
+                written += len(block)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        receiver.stop()
+    seconds = written / 2 / SAMPLE_RATE_HZ
+    sidecar = {
+        "center_freq_hz": rtlsdr.FREQUENCY_HZ,
+        "sample_rate_hz": SAMPLE_RATE_HZ,
+        "gain": args.gain,
+        "ppm": args.ppm,
+        "device_index": args.device_index,
+        "started": started.isoformat(timespec="seconds"),
+        "seconds": seconds,
+        "dropped_blocks": receiver.dropped_blocks,
+    }
+    args.out.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    print(f"adsb record: {seconds:.1f} s ({written / 1e6:.1f} MB) written", file=sys.stderr)
+    if receiver.dropped_blocks:
+        print(
+            f"adsb record: warning: {receiver.dropped_blocks} blocks were dropped, so the"
+            " recording has gaps; the disk may be too slow",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _add_record(sub: argparse._SubParsersAction) -> None:
+    text = "Record the dongle's raw samples to a file, to replay later with --ifile."
+    p = sub.add_parser("record", help=text, description=text)
+    p.add_argument("--seconds", type=float, default=60.0, help="how long (default 60)")
+    p.add_argument("--out", type=Path, required=True, help="file to write (2 MS/s: 4 MB a second)")
+    _add_dongle_options(p, "RTL-SDR")
+    p.set_defaults(handler=_record)
+
+
 # --- synth --------------------------------------------------------------------
 
 
@@ -758,6 +826,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_decode(sub)
     _add_run(sub)
     _add_check(sub)
+    _add_record(sub)
     _add_synth(sub)
     _add_serve(sub)
 

@@ -7,6 +7,9 @@ config.local.toml
 # Recordings and synthetic IQ files (see data/README.md for sources)
 data/*.bin
 
+# Settings beside recordings made with `python -m adsb record`
+data/*.json
+
 # Ground truth for synthetic files: its positions reveal the receiver location
 data/*.jsonl
 

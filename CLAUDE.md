@@ -62,6 +62,7 @@ python -m adsb serve --host 0.0.0.0                 # the same to the network, e
 rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
 python -m adsb run --rtlsdr --json public/data     # live, straight from the dongle (--gain, --ppm, --device-index)
 python -m adsb check --rtlsdr                       # receiver health: noise floor, clipping, messages, hints (or --ifile)
+python -m adsb record --seconds 60 --out data/first.bin   # the dongle's raw samples, to replay with --ifile
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
 python docs/m5_evidence.py                          # M5 evidence: scenario end to end, modes1 vs pyModeS (~5 min)
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
@@ -75,7 +76,7 @@ python docs/range_plot.py                           # polar range plot: syntheti
 
 ```
 adsb/
-  __main__.py     CLI: decode | run | check | synth | serve
+  __main__.py     CLI: decode | run | check | record | synth | serve
   config.py       loads config.toml, overlaid by config.local.toml (receiver location)
   io.py           IQ byte format and sources (file, stdin); chunking with overlap
   rtlsdr.py       the dongle via pyrtlsdr (optional): tuning, asynchronous reads, dropped blocks
