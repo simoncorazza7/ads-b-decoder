@@ -525,7 +525,10 @@ def _check(args: argparse.Namespace) -> int:
         placed=len(placed),
         farthest=farthest,
     )
-    print(format_health(health, _describe_source(args)))
+    if args.json:
+        print(json.dumps(health.to_json()))
+    else:
+        print(format_health(health, _describe_source(args)))
     return 0
 
 
@@ -559,6 +562,7 @@ def _add_check(sub: argparse._SubParsersAction) -> None:
         metavar="LAT,LON",
         help="receiver location, for the farthest range (default: config.local.toml)",
     )
+    p.add_argument("--json", action="store_true", help="print the numbers as JSON")
     _add_reference_flag(p)
     p.set_defaults(handler=_check)
 

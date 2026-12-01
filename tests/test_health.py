@@ -137,3 +137,15 @@ def test_check_stops_after_the_seconds_asked_for(
     write_iq_file(long, [noise(6_000_000, power=50.0)])  # 3 s
     out = check(capsys, "--ifile", str(long), "--seconds", "1")
     assert "1.0 s of signal" in out
+
+
+def test_check_can_report_as_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # For docs/gain_sweep.py, which runs `check` at each gain.
+    import json
+
+    path = str(one_aircraft_file(tmp_path))
+    data = json.loads(check(capsys, "--ifile", path, "--json", "--receiver", "52.0,4.5"))
+    assert data["messages"] == 4 and data["by_df"] == {"17": 4}
+    assert data["clipped_fraction"] == 0.0 and data["strong_fraction"] == 0.0
+    assert data["hints"] == [] and round(data["farthest_nm"]) == 21
+    assert data["messages_per_minute"] == pytest.approx(60 * 4 / data["seconds"])

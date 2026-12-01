@@ -25,6 +25,7 @@ import math
 import statistics
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -95,6 +96,32 @@ class Health:
             return 0.0
         return sum(r > STRONG_DBFS for r in self.rssi_dbfs) / len(self.rssi_dbfs)
 
+    @property
+    def messages_per_minute(self) -> float:
+        return 60 * self.messages / self.seconds if self.seconds else 0.0
+
+    def to_json(self) -> dict[str, Any]:
+        """The numbers, for programs (docs/gain_sweep.py) rather than people."""
+        return {
+            "seconds": self.seconds,
+            "noise_floor_dbfs": self.noise_floor_dbfs,
+            "clipped_fraction": self.clipped_fraction,
+            "messages": self.messages,
+            "messages_per_minute": self.messages_per_minute,
+            "corrected": self.corrected,
+            "by_df": {str(df): n for df, n in sorted(self.by_df.items())},
+            "rssi_dbfs": {
+                "min": min(self.rssi_dbfs, default=None),
+                "median": statistics.median(self.rssi_dbfs) if self.rssi_dbfs else None,
+                "max": max(self.rssi_dbfs, default=None),
+            },
+            "strong_fraction": self.strong_fraction,
+            "aircraft": self.aircraft,
+            "placed": self.placed,
+            "farthest_nm": self.farthest[0] if self.farthest else None,
+            "hints": hints(self),
+        }
+
 
 def hints(h: Health) -> list[str]:
     """What looks wrong, and what to try; nothing if all looks well."""
@@ -125,7 +152,7 @@ def hints(h: Health) -> list[str]:
 
 
 def format_health(h: Health, source: str) -> str:
-    per_minute = 60 * h.messages / h.seconds if h.seconds else 0.0
+    per_minute = h.messages_per_minute
     lines = [
         f"adsb check: {h.seconds:.1f} s of signal from {source}",
         f"  noise floor {h.noise_floor_dbfs:.1f} dBFS; {h.clipped_fraction:.3%} of samples clipped",

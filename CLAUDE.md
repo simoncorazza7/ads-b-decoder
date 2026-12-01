@@ -68,6 +68,7 @@ python docs/m5_evidence.py                          # M5 evidence: scenario end 
 python docs/m6_benchmark.py                         # M6 evidence: demodulator throughput (~2 min; on mains power)
 python docs/dump1090_evidence.py                    # M3/M4 evidence against dump1090 (it says what to run in WSL)
 python docs/m8_soak.py                              # M8 soak: an hour of signal through `run --stdin` (~10 min on mains)
+python docs/gain_sweep.py                           # the dongle's best gain: check at each step, twice (~8 min)
 python docs/m8_live.py                              # M8 criterion: the live hour from the dongle, writes docs/m8_live.md
 python docs/range_plot.py                           # polar range plot: synthetic demo, or --from public/data/range.json
 ```
