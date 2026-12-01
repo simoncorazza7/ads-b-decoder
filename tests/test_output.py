@@ -510,3 +510,23 @@ def test_describe_a_surface_position() -> None:
     d = demodulated("8C4841753A9A153237AEF0F275BE")
     line = describe(d, decode_extended_squitter(d.message))
     assert line.endswith("DF17 484175 surface position odd gs 17.0 kt track 92.8 cpr 39195,110320")
+
+
+def test_aircraft_json_gives_gnss_altitude_and_rate_in_readsbs_order() -> None:
+    from adsb.encode.velocity import ground_velocity_me as gv
+
+    tracker, icao = tracked()  # 38,000 ft, a BARO vertical rate of -832 ft/min at 1.2 s
+    me = gv(-8, -159, vrate_fpm=-640, vrate_source="GNSS", gnss_minus_baro_ft=-300)
+    message = check_message(encode_extended_squitter(icao, me), 112, frozenset())
+    tracker.update(Demodulated(4_000_000, 0.0, 2.0, message, -10.0, 1.0),
+                   decode_extended_squitter(message))  # fmt: skip
+    (a,) = aircraft_json(tracker, 2.5)["aircraft"]
+    assert (a["alt_baro"], a["alt_geom"], a["baro_rate"], a["geom_rate"]) == (
+        38_000,
+        37_700,
+        -832,
+        -640,
+    )
+    keys = list(a)
+    assert keys.index("alt_baro") + 1 == keys.index("alt_geom")
+    assert keys.index("baro_rate") + 1 == keys.index("geom_rate")

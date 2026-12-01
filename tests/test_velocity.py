@@ -280,3 +280,39 @@ def test_stationary_and_axis_aligned_tracks_match_pymodes(v_e: int, v_n: int, tr
     ours = decode_velocity(msg)
     assert isinstance(ours, GroundVelocity) and ours.track_deg == track
     assert pyModeS.decode(to_hex(msg, 112))["track"] == track
+
+
+# --- GNSS minus barometric altitude (ME bits 49-56) ------------------------------------
+
+
+@pytest.mark.parametrize("sign", [0, 1])
+@pytest.mark.parametrize("field", range(128))
+@pytest.mark.parametrize("ground", [True, False], ids=["ground-velocity", "airspeed"])
+def test_gnss_minus_baro_decodes_as_pymodes_does(ground: bool, field: int, sign: int) -> None:
+    me = (
+        ground_velocity_me(-8, -159, vrate_fpm=-832)
+        if ground
+        else air_velocity_me(244.0, 375, airspeed_type="TAS", vrate_fpm=-2304)
+    )
+    msg = encode_extended_squitter(
+        ICAO, me | put_me_bits(sign, 49, 49) | put_me_bits(field, 50, 56)
+    )
+    theirs = pyModeS.decode(to_hex(msg, 112))["geo_minus_baro"]
+    assert decode_velocity(msg).gnss_minus_baro_ft == theirs
+
+
+@given(st.integers(-3125, 3125))
+def test_gnss_minus_baro_round_trips_to_25_ft(diff_ft: int) -> None:
+    me = ground_velocity_me(-8, -159, vrate_fpm=-832, gnss_minus_baro_ft=diff_ft)
+    back = decode_velocity(encode_extended_squitter(ICAO, me)).gnss_minus_baro_ft
+    assert back is not None and abs(back - diff_ft) <= 12.5
+
+
+def test_no_gnss_minus_baro_is_none() -> None:
+    me = air_velocity_me(244.0, 375, airspeed_type="TAS", vrate_fpm=0, gnss_minus_baro_ft=None)
+    assert decode_velocity(encode_extended_squitter(ICAO, me)).gnss_minus_baro_ft is None
+
+
+def test_gnss_minus_baro_beyond_the_field_is_refused() -> None:
+    with pytest.raises(ValueError):
+        ground_velocity_me(1, 1, vrate_fpm=0, gnss_minus_baro_ft=3150)

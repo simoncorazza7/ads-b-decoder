@@ -76,6 +76,7 @@ from adsb.meteo import Wind, air_temperature_c, total_air_temperature_c, wind
 PAIR_WINDOW_S = 10.0
 LOCAL_REF_MAX_AGE_S = 30.0
 RECEIVER_REF_MAX_NM = 150.0  # half a latitude zone (180 NM) less a margin for travel
+GEOM_DELTA_MAX_AGE_S = 30.0  # readsb's: a GNSS-minus-baro difference older is stale
 MAX_SPEED_KT = 1500.0
 MOTION_MARGIN_M = 2000.0
 MAX_REJECTIONS = 3
@@ -163,6 +164,8 @@ class Aircraft:
     gs_kt: float | None = None
     track_deg: float | None = None
     baro_rate_fpm: int | None = None
+    geom_rate_fpm: int | None = None  # a vertical rate from GNSS
+    gnss_minus_baro: tuple[float, int] | None = None  # (time, ft) from TC 19
     even: CprFrame | None = None
     odd: CprFrame | None = None
     surface_even: CprFrame | None = None  # surface frames, never paired with airborne ones
@@ -170,6 +173,17 @@ class Aircraft:
     on_ground: bool | None = None  # from the latest position or velocity message
     position: Fix | None = None
     rejections: int = 0
+
+    def alt_geom_ft(self, now_s: float) -> int | None:
+        """Geometric (GNSS) altitude as readsb derives it: the barometric altitude
+        plus TC 19's GNSS-minus-baro difference, if that is at most
+        GEOM_DELTA_MAX_AGE_S old. None on the ground or without both parts."""
+        if self.on_ground or self.alt_baro_ft is None or self.gnss_minus_baro is None:
+            return None
+        t_s, diff_ft = self.gnss_minus_baro
+        if now_s - t_s > GEOM_DELTA_MAX_AGE_S:
+            return None
+        return self.alt_baro_ft + diff_ft
 
     @property
     def rssi_dbfs(self) -> float | None:
@@ -226,10 +240,10 @@ class Tracker:
             aircraft.on_ground = False
             if payload.gs_kt is not None:
                 aircraft.gs_kt, aircraft.track_deg = payload.gs_kt, payload.track_deg
-            self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
+            self._vertical(aircraft, payload, d.t_s)
         elif isinstance(payload, AirVelocity):
             aircraft.on_ground = False
-            self._baro_rate(aircraft, payload.vrate_fpm, payload.vrate_source)
+            self._vertical(aircraft, payload, d.t_s)
         elif isinstance(payload, AirbornePosition | SurfacePosition):
             surface = isinstance(payload, SurfacePosition)
             aircraft.on_ground = surface
@@ -384,9 +398,16 @@ class Tracker:
         }
 
     @staticmethod
-    def _baro_rate(aircraft: Aircraft, vrate_fpm: int | None, source: str) -> None:
-        if source == "BARO" and vrate_fpm is not None:
-            aircraft.baro_rate_fpm = vrate_fpm
+    def _vertical(aircraft: Aircraft, v: GroundVelocity | AirVelocity, t_s: float) -> None:
+        """The vertical rate, barometric or GNSS by its source (readsb's baro_rate
+        and geom_rate), and the GNSS-minus-baro difference."""
+        if v.vrate_fpm is not None:
+            if v.vrate_source == "BARO":
+                aircraft.baro_rate_fpm = v.vrate_fpm
+            else:
+                aircraft.geom_rate_fpm = v.vrate_fpm
+        if v.gnss_minus_baro_ft is not None:
+            aircraft.gnss_minus_baro = (t_s, v.gnss_minus_baro_ft)
 
     def _position(
         self, aircraft: Aircraft, pos: AirbornePosition | SurfacePosition, t_s: float

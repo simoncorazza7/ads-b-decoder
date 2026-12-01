@@ -625,3 +625,41 @@ def test_airborne_messages_say_the_aircraft_is_off_the_ground() -> None:
     surface_pair(tracker, *AIRPORT, 1.0)
     feed(tracker, encode_extended_squitter(ICAO, ground_velocity_me(100, 50, vrate_fpm=1500)), 5.0)
     assert tracker.aircraft[ICAO].on_ground is False
+
+
+# --- GNSS altitude and vertical rate (readsb's alt_geom, geom_rate) ---------------------
+
+
+def velocity(diff_ft=None, *, vrate_fpm=-832, source="GNSS") -> int:
+    me = ground_velocity_me(
+        -8, -159, vrate_fpm=vrate_fpm, vrate_source=source, gnss_minus_baro_ft=diff_ft
+    )
+    return encode_extended_squitter(ICAO, me)
+
+
+def test_a_gnss_vertical_rate_is_the_geometric_rate() -> None:
+    tracker = Tracker()
+    feed(tracker, velocity(vrate_fpm=-832, source="GNSS"), 1.0)
+    a = tracker.aircraft[ICAO]
+    assert (a.geom_rate_fpm, a.baro_rate_fpm) == (-832, None)
+    feed(tracker, velocity(vrate_fpm=640, source="BARO"), 2.0)
+    assert (a.geom_rate_fpm, a.baro_rate_fpm) == (-832, 640)
+
+
+def test_gnss_altitude_is_baro_altitude_plus_the_difference() -> None:
+    # As readsb derives it, from a difference at most 30 s old.
+    tracker = Tracker()
+    fix_pair(tracker, *NEAR, 1.0)  # 38,000 ft
+    feed(tracker, velocity(250), 2.0)
+    a = tracker.aircraft[ICAO]
+    assert a.alt_geom_ft(2.0) == 38_250
+    assert a.alt_geom_ft(32.0) == 38_250
+    assert a.alt_geom_ft(32.1) is None  # the difference has gone stale
+
+
+def test_no_gnss_altitude_without_both_parts_or_on_the_ground() -> None:
+    tracker = Tracker(receiver=HOME)
+    feed(tracker, velocity(250), 1.0)
+    assert tracker.aircraft[ICAO].alt_geom_ft(1.0) is None  # no barometric altitude yet
+    surface_pair(tracker, *AIRPORT, 2.0)
+    assert tracker.aircraft[ICAO].alt_geom_ft(3.0) is None

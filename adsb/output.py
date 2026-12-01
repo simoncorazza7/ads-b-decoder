@@ -143,6 +143,8 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
         entry["alt_baro"] = "ground"  # readsb's word for an aircraft on the ground
     elif a.alt_baro_ft is not None:
         entry["alt_baro"] = a.alt_baro_ft
+    if (alt_geom := a.alt_geom_ft(now_s)) is not None:
+        entry["alt_geom"] = alt_geom
     if a.gs_kt is not None:
         entry["gs"] = round(a.gs_kt, 1)
     if a.ias_kt is not None:
@@ -169,6 +171,8 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
             entry[name] = round(value, 2)
     if a.baro_rate_fpm is not None:
         entry["baro_rate"] = a.baro_rate_fpm
+    if a.geom_rate_fpm is not None:
+        entry["geom_rate"] = a.geom_rate_fpm
     if a.squawk is not None:
         entry["squawk"] = a.squawk
     if a.emergency is not None:

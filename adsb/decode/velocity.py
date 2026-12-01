@@ -10,6 +10,14 @@ ME bits shared by every subtype:
     36     vertical-rate source: 0 GNSS, 1 barometric
     37     vertical-rate sign: 1 = descending
     38-46  vertical rate: (value - 1) * 64 ft/min; 0 = unavailable
+    49     GNSS-minus-baro sign: 1 = GNSS height below the barometric altitude
+    50-56  GNSS-minus-baro difference: (value - 1) * 25 ft; 0 = unavailable,
+           127 = beyond 3,137.5 ft (no value, as pyModeS reads it)
+
+The difference is how far the GNSS height lies above the barometric altitude.
+Barometric altitude assumes a standard atmosphere, so the two drift apart with
+the weather; readsb adds the difference to the barometric altitude to give a
+geometric one (alt_geom), which the tracker does too.
 
 Subtypes 1 and 2 give ground velocity as east and north components:
 
@@ -37,8 +45,7 @@ Subtypes 0 and 5-7 are reserved and return None. dump1090-fa ignores them too;
 pyModeS still reports their vertical rate. That difference is deliberate
 (decided 2026-10-09).
 
-Not decoded yet: intent change, IFR capability, NACv (bits 9-13) and the
-GNSS-minus-baro altitude difference (bits 49-56).
+Not decoded yet: intent change, IFR capability and NACv (bits 9-13).
 """
 
 import math
@@ -52,6 +59,8 @@ SUPERSONIC_SUBTYPES = (2, 4)
 SUPERSONIC_FACTOR = 4
 VRATE_STEP_FPM = 64
 HEADING_STEP_DEG = 360 / 1024
+DIFF_STEP_FT = 25
+DIFF_BEYOND = 127  # the GNSS-minus-baro difference is off the scale
 
 
 @dataclass(frozen=True)
@@ -63,6 +72,7 @@ class GroundVelocity:
     track_deg: float | None
     vrate_fpm: int | None  # climbing positive
     vrate_source: str  # "GNSS" or "BARO"
+    gnss_minus_baro_ft: int | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,7 @@ class AirVelocity:
     airspeed_type: str  # "IAS" or "TAS"
     vrate_fpm: int | None
     vrate_source: str
+    gnss_minus_baro_ft: int | None = None
 
 
 def _signed(magnitude_field: int, negative: int, scale: int) -> int | None:
@@ -95,6 +106,12 @@ def decode_velocity(msg: int) -> GroundVelocity | AirVelocity | None:
     scale = SUPERSONIC_FACTOR if subtype in SUPERSONIC_SUBTYPES else 1
     vrate_source = "BARO" if me_bits(msg, 36, 36) else "GNSS"
     vrate_fpm = _signed(me_bits(msg, 38, 46), me_bits(msg, 37, 37), VRATE_STEP_FPM)
+    diff_field = me_bits(msg, 50, 56)
+    gnss_minus_baro_ft = (
+        None
+        if diff_field == DIFF_BEYOND
+        else _signed(diff_field, me_bits(msg, 49, 49), DIFF_STEP_FT)
+    )
 
     if subtype in GROUND_SUBTYPES:
         v_e = _signed(me_bits(msg, 15, 24), me_bits(msg, 14, 14), scale)
@@ -103,9 +120,19 @@ def decode_velocity(msg: int) -> GroundVelocity | AirVelocity | None:
         if v_e is not None and v_n is not None:
             gs_kt = math.hypot(v_e, v_n)
             track_deg = math.degrees(math.atan2(v_e, v_n)) % 360
-        return GroundVelocity(subtype, v_e, v_n, gs_kt, track_deg, vrate_fpm, vrate_source)
+        return GroundVelocity(
+            subtype, v_e, v_n, gs_kt, track_deg, vrate_fpm, vrate_source, gnss_minus_baro_ft
+        )
 
     heading_deg = me_bits(msg, 15, 24) * HEADING_STEP_DEG if me_bits(msg, 14, 14) else None
     airspeed_kt = _signed(me_bits(msg, 26, 35), 0, scale)
     airspeed_type = "TAS" if me_bits(msg, 25, 25) else "IAS"
-    return AirVelocity(subtype, heading_deg, airspeed_kt, airspeed_type, vrate_fpm, vrate_source)
+    return AirVelocity(
+        subtype,
+        heading_deg,
+        airspeed_kt,
+        airspeed_type,
+        vrate_fpm,
+        vrate_source,
+        gnss_minus_baro_ft,
+    )

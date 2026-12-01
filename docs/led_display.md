@@ -89,9 +89,11 @@ to its cause:
   replay with the time of day, as if it were live (the web map then shows a clock
   rather than file time). It needs `--realtime`: at full speed, file time would
   run far ahead of the clock.
-- **Keys we never write:** `type`, `alt_geom`, `geom_rate`, `nic`, `rc`, `nac_v`,
-  `sil_type`, `gva`, `sda`, `mlat`, `tisb`, `modea` and `modec`. dump1090 leaves
-  out unknown keys too, so displays should cope.
+- **Keys we never write:** `type`, `nic`, `rc`, `nac_v`, `sil_type`, `gva`, `sda`,
+  `mlat`, `tisb`, `modea` and `modec`. dump1090 leaves out unknown keys too, so
+  displays should cope. `alt_geom` is derived as readsb derives it: the barometric
+  altitude plus the GNSS-minus-baro difference from velocity messages, while that
+  is at most 30 s old.
 - **On the ground,** `alt_baro` is the word "ground" rather than a number, as in
   readsb's and dump1090-fa's files, and `data.json` gives altitude 0, as antirez's
   did. A display that expects a number there should check for it.
