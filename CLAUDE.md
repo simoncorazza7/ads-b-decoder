@@ -47,7 +47,8 @@ pip install -e ".[sdr]"                             # sdr = pyrtlsdr, for --rtls
 python data/fetch_modes1.py                         # the test recording, checked by SHA-256 (data/README.md)
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
-ruff check .
+ruff check --no-cache .                             # no cache: a test written before its module
+                                                    # can keep a stale import order (CI has none)
 ruff format .
 python -m adsb decode --ifile data/modes1.bin       # AVR lines + decoded fields
 python -m adsb decode --ifile data/modes1.bin --reference   # the same, via the readable (slow) demod.py

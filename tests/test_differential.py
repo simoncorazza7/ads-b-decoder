@@ -15,13 +15,13 @@ Known, deliberate differences are excluded by name, with the reason:
 
 import pyModeS
 import pytest
-from adsb.decode.status import AircraftStatus, OperationalStatus, TargetState
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from adsb.decode import decode_extended_squitter
 from adsb.decode.ident import Identification
 from adsb.decode.position import AirbornePosition
+from adsb.decode.status import AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.encode import encode_extended_squitter
 from adsb.message import check_message, to_hex
