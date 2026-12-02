@@ -722,3 +722,95 @@ def test_run_says_what_to_install_without_pyrtlsdr(
     monkeypatch.setitem(sys.modules, "rtlsdr", None)  # as if not installed
     assert main(["run", "--rtlsdr"]) == 1
     assert "pip install -e .[sdr]" in capsys.readouterr().err
+
+
+# --- Beast binary output (port 30005) -----------------------------------------------
+
+
+def beast_hexes(data: bytes) -> list[str]:
+    """The messages in a Beast stream, read by pyModeS's own Beast reader."""
+    from pyModeS.cli._source import _parse_beast_buffer
+
+    frames, remainder = _parse_beast_buffer(data)
+    assert remainder == b""
+    return [h.upper() for _, h in frames]
+
+
+def one_aircraft_hexes(path: Path) -> list[str]:
+    from adsb.demod_fast import demodulate_chunks
+    from adsb.io import read_chunks
+    from adsb.message import KnownAddresses, to_hex
+
+    found = demodulate_chunks(read_chunks(path), KnownAddresses())
+    return [to_hex(d.message.raw, d.message.nbits) for d in found]
+
+
+def test_run_help_lists_the_beast_options() -> None:
+    out = run_cli("run", "--help").stdout
+    for flag in ("--beast", "--beast-port", "--beast-host"):
+        assert flag in out
+
+
+def test_run_writes_beast_frames_to_a_file(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    out = tmp_path / "one.beast"
+    result = run_cli("run", "--ifile", str(path), "--beast", str(out))
+    assert result.returncode == 0, result.stderr
+    assert beast_hexes(out.read_bytes()) == one_aircraft_hexes(path)
+    assert len(one_aircraft_hexes(path)) == 4
+
+
+def test_run_writes_beast_frames_to_standard_output(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    assert (
+        run_cli("run", "--ifile", str(path), "--beast", str(tmp_path / "one.beast")).returncode == 0
+    )
+    command = [sys.executable, "-m", "adsb", "run", "--ifile", str(path), "--beast", "-"]
+    result = subprocess.run(command, capture_output=True, timeout=120)  # bytes, as sent
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (tmp_path / "one.beast").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [["--sbs", "-", "--beast", "-"], ["--beast", "-", "--interactive"]],
+    ids=["sbs-and-beast", "beast-and-table"],
+)
+def test_only_one_output_may_use_standard_output(tmp_path: Path, outputs: list[str]) -> None:
+    result = run_cli("run", "--ifile", str(one_aircraft_file(tmp_path)), *outputs)
+    assert result.returncode == 2
+    assert "standard output" in result.stderr
+
+
+def test_run_serves_beast_frames_on_a_port(tmp_path: Path) -> None:
+    path = one_aircraft_file(tmp_path)
+    command = [sys.executable, "-m", "adsb", "run", "--stdin", "--beast-port", "0"]
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
+    try:
+        match = None
+        while match is None:
+            line = process.stderr.readline().decode()
+            assert line, "no Beast port announced"
+            match = re.search(r"Beast output on 127\.0\.0\.1:(\d+)", line)
+        with socket.create_connection(("127.0.0.1", int(match.group(1))), timeout=30) as client:
+            process.stdin.write(path.read_bytes())
+            process.stdin.close()
+            data = b""
+            while chunk := client.recv(4096):
+                data += chunk
+        assert process.wait(timeout=60) == 0
+    finally:
+        process.kill()
+        process.stderr.close()
+    assert beast_hexes(data) == one_aircraft_hexes(path)
+
+
+def test_run_reports_a_beast_port_in_use(tmp_path: Path) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = str(taken.getsockname()[1])
+        path = str(one_aircraft_file(tmp_path))
+        result = run_cli("run", "--ifile", path, "--beast-port", port)
+    assert result.returncode == 1
+    assert "cannot listen" in result.stderr

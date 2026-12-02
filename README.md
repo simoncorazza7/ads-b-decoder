@@ -36,8 +36,8 @@ samples to the map, explained in the code and checked against the established to
 - **Shows them:** a terminal table, and a Leaflet web map with rotated icons, trails,
   range rings and the receiver's coverage outline.
 - **Feeds other software:** dump1090-style `aircraft.json` (for LED flight displays and
-  similar), antirez's older `data.json`, and SBS-1 on port 30003 (for Virtual Radar
-  Server and friends).
+  similar), antirez's older `data.json`, SBS-1 on port 30003 (for Virtual Radar Server
+  and friends) and Beast binary on port 30005 (for readsb, tar1090 and the like).
 - **Makes its own test signals:** a synthesiser writes realistic radio files with
   noise, timing and frequency errors, so everything could be built before buying any
   hardware.

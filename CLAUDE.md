@@ -56,6 +56,7 @@ python -m adsb run --ifile data/bench60.bin --json public/data --realtime --rece
 python -m adsb run --ifile data/bench60.bin --json public/data --realtime --wall-clock   # replay stamped as if live
 python -m adsb run --ifile data/modes1.bin --sbs -          # SBS-1 (BaseStation) lines; --sbs FILE to a file
 python -m adsb run --stdin --sbs-port 30003                # SBS-1 to TCP clients (127.0.0.1; --sbs-host to share)
+python -m adsb run --stdin --beast-port 30005              # Beast binary frames, likewise (--beast FILE|-, --beast-host)
 python -m adsb synth --scenario --aircraft 20 --minutes 5 --snr 15 --out data/scenario.bin
 python -m adsb synth --messages msgs.txt --snr 20 --out data/msgs.bin   # hex or AVR lines
 python -m adsb serve                                # the web map at http://127.0.0.1:8080/ (run alongside `run --json`)
@@ -99,7 +100,9 @@ adsb/
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json, receiver.json and antirez's data.json writers, real-time pacing
-  sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them, and their TCP server
+  sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them
+  beast.py        Beast binary frames (12 MHz timestamp, signal byte, escaping), as dump1090-fa's
+  net.py          a TCP port that sends the same bytes to every client (the SBS and Beast feeds)
   serve.py        static web server for public/ (`python -m adsb serve`); data/ also at dump1090's paths
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
   scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth

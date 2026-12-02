@@ -37,8 +37,6 @@ position type; otherwise it is empty. Emergency is -1 for squawks 7500, 7600
 and 7700, whenever a squawk is sent.
 """
 
-import socket
-import threading
 from datetime import datetime
 
 from adsb.bits import bits, me_bits
@@ -158,50 +156,3 @@ def sbs_line(
         )
         + "\r\n"
     )
-
-
-class SbsServer:
-    """Sends each line to every client connected to a TCP port (30003 by custom).
-
-    Lines are only ever sent, never received. A client that can't keep up, or has
-    gone, is dropped at the next send rather than allowed to hold up decoding.
-    """
-
-    def __init__(self, host: str, port: int) -> None:
-        self._listener = socket.create_server((host, port))
-        self.address: tuple[str, int] = self._listener.getsockname()[:2]
-        self._clients: list[socket.socket] = []
-        self._lock = threading.Lock()
-        threading.Thread(target=self._accept, daemon=True).start()
-
-    @property
-    def clients(self) -> int:
-        with self._lock:
-            return len(self._clients)
-
-    def _accept(self) -> None:
-        while True:
-            try:
-                client, _ = self._listener.accept()
-            except OSError:
-                return  # the listener was closed
-            client.setblocking(False)
-            with self._lock:
-                self._clients.append(client)
-
-    def send(self, line: str) -> None:
-        data = line.encode("ascii")
-        with self._lock:
-            for client in list(self._clients):
-                try:
-                    client.sendall(data)
-                except OSError:  # gone, or its buffer is full: it is too slow
-                    self._clients.remove(client)
-                    client.close()
-
-    def close(self) -> None:
-        self._listener.close()
-        with self._lock:
-            for client in self._clients:
-                client.close()
-            self._clients.clear()

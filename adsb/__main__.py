@@ -11,7 +11,8 @@ To watch traffic on the web map, run the two halves side by side:
 then open http://127.0.0.1:8080/.
 
 For programs that read BaseStation's SBS-1 stream (Virtual Radar Server, say),
-add --sbs-port 30003 to `run` and point them at 127.0.0.1:30003.
+add --sbs-port 30003 to `run` and point them at 127.0.0.1:30003. Programs that
+read the Beast binary feed (readsb, tar1090, feeders) take --beast-port 30005.
 """
 
 import argparse
@@ -28,6 +29,7 @@ from typing import IO
 import numpy as np
 
 from adsb import demod, rtlsdr
+from adsb.beast import beast_frame
 from adsb.config import load_config
 from adsb.coverage import RangeOutline, bearing_deg
 from adsb.decode import Payload, decode_message
@@ -35,6 +37,7 @@ from adsb.geomag import WorldMagneticModel, decimal_year
 from adsb.health import Health, SampleStats, format_health
 from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, write_iq_file
 from adsb.message import KnownAddresses, from_hex
+from adsb.net import Broadcaster
 from adsb.output import (
     LiveMonitor,
     Pacer,
@@ -47,7 +50,7 @@ from adsb.output import (
     write_json_atomic,
     write_text_atomic,
 )
-from adsb.sbs import SbsServer, sbs_line
+from adsb.sbs import sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
@@ -225,18 +228,34 @@ def _enable_ansi() -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    if args.sbs == "-" and args.interactive:
-        print("adsb run: --sbs - and --interactive both want standard output", file=sys.stderr)
+    stdout_users = [
+        name
+        for name, uses in (
+            ("--sbs -", args.sbs == "-"),
+            ("--beast -", args.beast == "-"),
+            ("--interactive", args.interactive),
+        )
+        if uses
+    ]
+    if len(stdout_users) > 1:
+        print(
+            f"adsb run: {' and '.join(stdout_users)} can't share standard output", file=sys.stderr
+        )
         return 2
     if args.wall_clock and args.ifile and not args.realtime:
         print("adsb run: --wall-clock needs --realtime", file=sys.stderr)
         return 2
-    sbs = _SbsOutput.open(args)
+    sbs = _Feed.open("SBS", args.sbs, args.sbs_port, args.sbs_host)
     if sbs is None:
+        return 1
+    beast = _Feed.open("Beast", args.beast, args.beast_port, args.beast_host)
+    if beast is None:
+        sbs.close()
         return 1
     source = _input(args, "run")  # last, so nothing can fail with the dongle left open
     if source is None:
         sbs.close()
+        beast.close()
         return 1
     try:
         config = load_config()
@@ -278,12 +297,17 @@ def _run(args: argparse.Namespace) -> int:
         )
 
     # SBS-1 lines (sbs.py) are stamped as received at the wall-clock time live, or
-    # for a file at the run's start plus the message's time in the file.
+    # for a file at the run's start plus the message's time in the file. Beast frames
+    # (beast.py) carry the sample counter instead.
     def on_message(d: demod.Demodulated, payload: Payload | None, fix: Fix | None) -> None:
-        received_s = (epoch_s() if wall else started_s) + d.t_s
-        line = sbs_line(d, payload, fix, received_s, time.time())
-        if line is not None:
-            sbs.write(line, flush=wall is not None)  # live, each line as it comes
+        live = wall is not None  # live, each line or frame as it comes
+        if sbs.wanted:
+            received_s = (epoch_s() if wall else started_s) + d.t_s
+            line = sbs_line(d, payload, fix, received_s, time.time())
+            if line is not None:
+                sbs.write(line.encode("ascii"), flush=live)
+        if beast.wanted:
+            beast.write(beast_frame(d), flush=live)
 
     def on_snapshot(now_s: float) -> None:
         nonlocal monitor, last_s
@@ -291,6 +315,7 @@ def _run(args: argparse.Namespace) -> int:
         if pacer:
             pacer.wait_until(now_s)
         sbs.flush()
+        beast.flush()
         if args.json:
             write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
             write_text_atomic(args.json / "data.json", legacy_data_json(tracker))  # antirez's
@@ -313,12 +338,13 @@ def _run(args: argparse.Namespace) -> int:
             interval_s=interval_s,
             end_s=end_s,
             on_snapshot=on_snapshot,
-            on_message=on_message if sbs.wanted else None,
+            on_message=on_message if sbs.wanted or beast.wanted else None,
         )
     except KeyboardInterrupt:
         pass  # Ctrl+C ends a live run; the last snapshot is at most a second old
     finally:
         sbs.close()
+        beast.close()
         source.close()
     with_position = sum(a.position is not None for a in tracker.aircraft.values())
     print(
@@ -329,34 +355,36 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
-class _SbsOutput:
-    """Where `run` sends SBS-1 lines: a file or standard output (--sbs), the clients
-    of a TCP port (--sbs-port), both or neither."""
+class _Feed:
+    """Where `run` sends one kind of feed, SBS-1 lines or Beast frames: a file or
+    standard output (--sbs, --beast), the clients of a TCP port (--sbs-port,
+    --beast-port), both or neither."""
 
-    def __init__(self, stream: IO[bytes] | None, server: SbsServer | None) -> None:
+    def __init__(self, stream: IO[bytes] | None, server: Broadcaster | None) -> None:
         self.stream, self.server = stream, server
 
     @classmethod
-    def open(cls, args: argparse.Namespace) -> "_SbsOutput | None":
+    def open(cls, name: str, file: str | None, port: int | None, host: str) -> "_Feed | None":
         """The outputs asked for, or None (having said why) if one can't be opened."""
         server = None
-        if args.sbs_port is not None:
+        if port is not None:
             try:
-                server = SbsServer(args.sbs_host, args.sbs_port)
+                server = Broadcaster(host, port)
             except OSError as error:  # the port is taken, say
-                where = f"{args.sbs_host}:{args.sbs_port}"
-                print(f"adsb run: cannot listen on {where}: {error}", file=sys.stderr)
+                print(f"adsb run: cannot listen on {host}:{port}: {error}", file=sys.stderr)
                 return None
-            host, port = server.address
-            print(f"adsb run: SBS output on {host}:{port}", file=sys.stderr, flush=True)
+            bound_host, bound_port = server.address
+            print(
+                f"adsb run: {name} output on {bound_host}:{bound_port}", file=sys.stderr, flush=True
+            )
         stream = None
-        if args.sbs == "-":
-            stream = sys.stdout.buffer  # bytes, so Windows keeps each CR LF as it is
-        elif args.sbs:
+        if file == "-":
+            stream = sys.stdout.buffer  # bytes: Windows changes neither CR LF nor binary
+        elif file:
             try:
-                stream = Path(args.sbs).open("wb")
+                stream = Path(file).open("wb")
             except OSError as error:
-                print(f"adsb run: cannot write {args.sbs}: {error}", file=sys.stderr)
+                print(f"adsb run: cannot write {file}: {error}", file=sys.stderr)
                 if server:
                     server.close()
                 return None
@@ -366,13 +394,13 @@ class _SbsOutput:
     def wanted(self) -> bool:
         return self.stream is not None or self.server is not None
 
-    def write(self, line: str, *, flush: bool) -> None:
+    def write(self, data: bytes, *, flush: bool) -> None:
         if self.stream:
-            self.stream.write(line.encode("ascii"))
+            self.stream.write(data)
             if flush:
                 self.stream.flush()
         if self.server:
-            self.server.send(line)
+            self.server.send(data)
 
     def flush(self) -> None:
         if self.stream:
@@ -463,6 +491,22 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         "--sbs-host",
         default=DEFAULT_HOST,
         help=f"address for --sbs-port to listen on (default: {DEFAULT_HOST}, this machine only)",
+    )
+    p.add_argument(
+        "--beast",
+        metavar="FILE",
+        help="write Beast binary frames to FILE, or with - to standard output",
+    )
+    p.add_argument(
+        "--beast-port",
+        type=int,
+        metavar="PORT",
+        help="send Beast frames to every TCP client of PORT (by custom 30005)",
+    )
+    p.add_argument(
+        "--beast-host",
+        default=DEFAULT_HOST,
+        help=f"address for --beast-port to listen on (default: {DEFAULT_HOST}, this machine only)",
     )
     _add_reference_flag(p)
     p.set_defaults(handler=_run)

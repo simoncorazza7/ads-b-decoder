@@ -14,7 +14,8 @@ from adsb.encode.commb import identification_mb
 from adsb.encode.status import target_state_me
 from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.message import check_message, from_hex
-from adsb.sbs import SbsServer, sbs_line
+from adsb.net import Broadcaster
+from adsb.sbs import sbs_line
 from adsb.tracker import Fix
 from tests.vectors import IDENT_KLM1023, POS_EVEN, VEL_AIR, VEL_GROUND
 
@@ -144,16 +145,16 @@ def only_lines(data: bytes) -> bool:
 
 
 def test_the_server_sends_every_line_to_every_client() -> None:
-    server = SbsServer("127.0.0.1", 0)
+    server = Broadcaster("127.0.0.1", 0)  # adsb/net.py, which run --sbs-port uses
     try:
         first = socket.create_connection(server.address, timeout=5)
         second = socket.create_connection(server.address, timeout=5)
         wait_for(lambda: server.clients == 2)
-        server.send(LINE)
+        server.send(LINE.encode())
         assert receive_line(first) == receive_line(second) == LINE.encode()
         # A client that leaves is noticed at a later send, and dropped; the other stays.
         first.close()
-        wait_for(lambda: (server.send(LINE), server.clients == 1)[1])
+        wait_for(lambda: (server.send(LINE.encode()), server.clients == 1)[1])
         assert only_lines(receive_line(second))  # one per send while waiting
     finally:
         server.close()
