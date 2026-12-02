@@ -41,10 +41,12 @@ jobs:
           cache: pip
       - name: Install
         run: python -m pip install -e ".[dev,fast]"
-      - name: Ruff
-        run: |
-          ruff check .
-          ruff format --check .
+      # One command a step: on Windows a multi-line step reports only its last
+      # command's exit code, which would hide a failing first one.
+      - name: Ruff check
+        run: ruff check .
+      - name: Ruff format
+        run: ruff format --check .
       - name: Fetch modes1.bin
         run: python data/fetch_modes1.py
       - name: Make bench60.bin
