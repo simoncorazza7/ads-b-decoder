@@ -4,6 +4,7 @@ Run from the repository root:
 
     python docs/m6_benchmark.py              # time both demodulators, write docs/m6_benchmark.md
     python docs/m6_benchmark.py --profile    # also print where the fast path spends its time
+    python docs/m6_benchmark.py --recording-only   # just make data/bench60.bin (CI does, for tests)
 
 The recording (data/bench60.bin, 240 MB, gitignored) is generated on first use
 from a fixed seed: 20 aircraft for 60 s at 15 dB, CLAUDE.md's example settings.
@@ -83,6 +84,8 @@ def timed(demodulate: Demodulator, samples: int) -> tuple[float, int]:
 
 def main() -> None:
     ensure_recording()
+    if "--recording-only" in sys.argv:
+        return
     total = RECORDING.stat().st_size // 2
     results = []
 

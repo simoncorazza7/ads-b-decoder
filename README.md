@@ -1,5 +1,7 @@
 # ADS-B Decoder
 
+[![tests](https://github.com/simoncorazza7/ads-b-decoder/actions/workflows/tests.yml/badge.svg)](https://github.com/simoncorazza7/ads-b-decoder/actions/workflows/tests.yml)
+
 A from-scratch 1090 MHz ADS-B / Mode S decoder in Python. It takes raw radio samples
 in the format an RTL-SDR produces and turns them into an aircraft table, a
 dump1090-compatible `aircraft.json` feed and a web map.
@@ -102,7 +104,8 @@ pip install -e ".[dev,fast]"
 pytest -q
 ```
 
-Get the test recording `modes1.bin` as [data/README.md](data/README.md) describes, then:
+Get the test recording with `python data/fetch_modes1.py` (it checks the file's SHA-256;
+[data/README.md](data/README.md) says where it comes from), then:
 
 ```
 python -m adsb decode --ifile data/modes1.bin       # every message, decoded

@@ -44,6 +44,7 @@ py -3.14 -m venv .venv                              # macOS/Linux: python3 -m ve
 .venv\Scripts\activate                              # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev,fast]"                        # fast = Numba, for the M6 fast path
 pip install -e ".[sdr]"                             # sdr = pyrtlsdr, for --rtlsdr (M8); also needs librtlsdr
+python data/fetch_modes1.py                         # the test recording, checked by SHA-256 (data/README.md)
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
 ruff check .
@@ -106,6 +107,7 @@ public/index.html  the web map (Leaflet); reads public/data/*.json
 tests/            vectors.py, golden/, test_*.py
 docs/             plots and investigation notes
 data/             recordings and synthetic files with *.truth.jsonl (all gitignored); data/README.md
+.github/workflows/tests.yml  CI: ruff and pytest on Windows and Ubuntu, Python 3.14 and 3.11
 config.toml       defaults; config.local.toml (gitignored) holds the receiver location
 ```
 

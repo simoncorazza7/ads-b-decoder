@@ -1,0 +1,53 @@
+# Ruff and the full test suite on every push to main and every pull request:
+# on Windows (the main machine) and Ubuntu, with the newest Python and the oldest
+# pyproject.toml allows. The tests need two recordings that git doesn't hold:
+# modes1.bin, fetched from antirez's dump1090 at a pinned commit and checked by
+# SHA-256 (data/fetch_modes1.py), and bench60.bin, made from its fixed seed.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: "3.14"
+          - os: ubuntu-latest
+            python: "3.14"
+          - os: ubuntu-latest
+            python: "3.11"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev,fast]"
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Fetch modes1.bin
+        run: python data/fetch_modes1.py
+      - name: Make bench60.bin
+        run: python docs/m6_benchmark.py --recording-only
+      - name: Tests
+        run: python -m pytest -q

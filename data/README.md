@@ -45,14 +45,15 @@ output in `tests/golden/modes1_dump1090.txt`.
 | Length | 356,868 IQ samples = 0.178 s of file, but about 2 minutes of flight (see below) |
 | Licence | BSD-3-Clause, the licence of the dump1090 repository (notice below) |
 
-To fetch and verify it from the repo root (these commands work in cmd, PowerShell and bash):
+To fetch it and check it from the repo root, in any shell:
 
 ```
-python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/antirez/dump1090/7ca5a4b3a40293343be92f4b9840259935340597/testfiles/modes1.bin', 'data/modes1.bin')"
-python -c "import hashlib; print(hashlib.sha256(open('data/modes1.bin', 'rb').read()).hexdigest())"
+python data/fetch_modes1.py
 ```
 
-The printed hash must match the SHA-256 above.
+It downloads the pinned URL above and keeps the file only if its SHA-256 matches
+the one above; a copy already there is checked and left alone. The tests on
+GitHub Actions fetch it the same way.
 
 ### Its timestamps are not real time
 
