@@ -31,6 +31,7 @@ import numpy as np
 from adsb import demod, rtlsdr
 from adsb.beast import beast_frame
 from adsb.config import load_config
+from adsb.countries import AddressBlocks
 from adsb.coverage import RangeOutline, bearing_deg
 from adsb.decode import Payload, decode_message
 from adsb.geomag import WorldMagneticModel, decimal_year
@@ -269,9 +270,12 @@ def _run(args: argparse.Namespace) -> int:
         declination=_declination(),
     )
     interval_s = config.json_interval_s if config else 1.0
+    countries = AddressBlocks.load()
     if args.json:
         args.json.mkdir(parents=True, exist_ok=True)
         write_json_atomic(args.json / "receiver.json", receiver_json(receiver, interval_s))
+        # The address blocks, for the map to name each aircraft's country (countries.py).
+        write_text_atomic(args.json / "countries.json", json.dumps(countries.to_json()) + "\n")
     if args.interactive:
         _enable_ansi()
     pacer = Pacer() if args.realtime else None
@@ -322,7 +326,7 @@ def _run(args: argparse.Namespace) -> int:
         if outline is not None:
             write_json_atomic(args.json / "range.json", outline.to_json())
         if args.interactive:
-            print(CLEAR_SCREEN + render_table(tracker, now_s), flush=True)
+            print(CLEAR_SCREEN + render_table(tracker, now_s, countries), flush=True)
         if wall:
             monitor = monitor or LiveMonitor(epoch_s(), dropped_blocks=source.dropped_blocks)
             for line in monitor.lines(tracker, now_s):

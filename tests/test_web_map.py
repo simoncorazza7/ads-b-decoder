@@ -62,3 +62,9 @@ def test_page_tells_live_time_from_file_time() -> None:
 def test_page_shows_an_aircraft_on_the_ground() -> None:
     # readsb, and so aircraft.json, puts "ground" in alt_baro for a surface position.
     assert 'a.alt_baro === "ground"' in page()
+
+
+def test_page_names_the_country_of_registration() -> None:
+    # From data/countries.json, which `run --json` writes, as tar1090 does in the browser.
+    text = page()
+    assert "data/countries.json" in text and "Registered in" in text

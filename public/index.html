@@ -10,6 +10,8 @@
     data/receiver.json  {"refresh": ms, "lat", "lon"}: polling interval, receiver
     data/aircraft.json  {"now", "messages", "aircraft": [{hex, flight, alt_baro,
                         gs, track, baro_rate, lat, lon, seen_pos, seen, ...}]}
+    data/countries.json [[start, end, country, code], ...]: ICAO's address blocks,
+                        first match wins (adsb/countries.py), read once
   The receiver location only ever comes from data/receiver.json (gitignored).
 -->
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -71,6 +73,7 @@ const state = {
   viewSet: false,       // the map has been centred once; after that the user moves it
   lastNow: null,
   planes: new Map(),    // hex -> {marker, trail, points, data}
+  countries: null,      // data/countries.json once loaded: [[start, end, country, code], ...]
   ticks: 0,
   // The receiver's coverage from data/range.json: the farthest position heard in each
   // 5-degree sector of bearing, joined up (adsb/coverage.py). Redrawn every 10 s.
@@ -84,6 +87,23 @@ async function fetchJson(path) {
   const response = await fetch(path, { cache: "no-store" });
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return response.json();
+}
+
+// The country an address belongs to: the first block that holds it, as tar1090's
+// findICAORange (adsb/countries.py). None for a non-ICAO address ("~" before it).
+function countryOf(hex) {
+  if (!state.countries || hex.startsWith("~")) return null;
+  const address = parseInt(hex, 16);
+  const block = state.countries.find(([start, end]) => start <= address && address <= end);
+  return block ? block[2] : null;
+}
+
+async function loadCountries() {
+  try {
+    return await fetchJson("data/countries.json");
+  } catch {
+    return null;  // `run` has not written it yet; try again next time
+  }
 }
 
 function setStatus(text) {
@@ -160,6 +180,7 @@ function selectedAltitude(a) {
 function detailsTable(a) {
   const rows = [
     ["Address", a.hex.toUpperCase()],
+    ["Registered in", countryOf(a.hex) || "-"],
     ["Callsign", (a.flight || "").trim() || "-"],
     ["Squawk", a.squawk || "-"],
     ["Emergency", a.emergency || "-"],
@@ -274,6 +295,7 @@ async function loadOutline() {
 
 async function tick() {
   if (!state.receiverLoaded) state.receiverLoaded = await loadReceiver();
+  if (!state.countries) state.countries = await loadCountries();
   if (state.ticks++ % 10 === 0) await loadOutline();
   try {
     update(await fetchJson("data/aircraft.json"));

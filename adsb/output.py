@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from adsb.bits import me_bits
+from adsb.countries import AddressBlocks
 from adsb.decode import Payload
 from adsb.decode.commb import CommB, candidates
 from adsb.decode.ident import Identification
@@ -440,11 +441,15 @@ class LiveMonitor:
         return out
 
 
-TABLE_COLUMNS = "HEX     FLIGHT    ALT    GS   TRK      LAT        LON  SQWK   MSGS  SEEN  RSSI"
+TABLE_COLUMNS = (
+    "HEX     FLIGHT    ALT    GS   TRK      LAT        LON  SQWK   MSGS  SEEN  RSSI CTRY"
+)
 
 
-def render_table(tracker: Tracker, now_s: float) -> str:
-    """A plain-text table of the tracked aircraft, for --interactive."""
+def render_table(tracker: Tracker, now_s: float, countries: AddressBlocks | None = None) -> str:
+    """A plain-text table of the tracked aircraft, for --interactive. With the
+    address blocks (countries.py), the last column is each aircraft's country of
+    registration, as its two-letter code."""
     rows = [TABLE_COLUMNS, "-" * len(TABLE_COLUMNS)]
     for key in sorted(tracker.aircraft):
         a = tracker.aircraft[key]
@@ -456,8 +461,11 @@ def render_table(tracker: Tracker, now_s: float) -> str:
         lon = "" if a.position is None else f"{a.position.lon_deg:.4f}"
         rssi = "" if a.rssi_dbfs is None else f"{a.rssi_dbfs:.1f}"
         seen = f"{now_s - a.last_seen_s:.0f}"
+        block = countries.country(key) if countries else None
+        country = (block.code or "").upper() if block else ""
         rows.append(
             f"{address:<7} {a.callsign or '':<8} {alt:>6} {gs:>5} {track:>5} "
             f"{lat:>9} {lon:>10} {a.squawk or '':>5} {a.messages:>6} {seen:>5} {rssi:>5}"
+            f" {country:>4}"
         )
     return "\n".join(rows)

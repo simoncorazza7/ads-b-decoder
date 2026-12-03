@@ -814,3 +814,11 @@ def test_run_reports_a_beast_port_in_use(tmp_path: Path) -> None:
         result = run_cli("run", "--ifile", path, "--beast-port", port)
     assert result.returncode == 1
     assert "cannot listen" in result.stderr
+
+
+def test_run_writes_the_country_table_for_the_map(tmp_path: Path) -> None:
+    out_dir = tmp_path / "data"
+    args = ["run", "--ifile", str(one_aircraft_file(tmp_path)), "--json", str(out_dir)]
+    assert run_cli(*args).returncode == 0
+    table = json.loads((out_dir / "countries.json").read_text(encoding="utf-8"))
+    assert len(table) == 207 and table[0] == [0x004000, 0x0047FF, "Zimbabwe", "zw"]

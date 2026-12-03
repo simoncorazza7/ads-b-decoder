@@ -28,3 +28,34 @@ Notice (17 U.S.C. 403): the World Magnetic Model is material produced by the
 U.S. Government (NOAA NCEI, with the British Geological Survey, for the U.S.
 National Geospatial-Intelligence Agency and the U.K. Defence Geographic Centre).
 NCEI states that it is in the public domain and not subject to copyright.
+
+## icao_ranges.csv: ICAO address blocks by country
+
+The blocks of 24-bit aircraft addresses ICAO allocates to each state, from the
+appendix to Chapter 9 of Annex 10, Volume III. `adsb/countries.py` reads them to
+name the country an aircraft is registered in: in the terminal table, and on
+the web map through `data/countries.json`, which `run --json` writes.
+
+- Source: tar1090's `html/flags.js`, <https://github.com/wiedehopf/tar1090>, at
+  commit `28d21edcf86182eb066b569af916feb4085656ac` (2025-11-10), the last to
+  change it; downloaded 2026-12-03 from
+  <https://raw.githubusercontent.com/wiedehopf/tar1090/28d21edcf86182eb066b569af916feb4085656ac/html/flags.js>
+  (17,417 bytes, SHA-256
+  `60fc11da3bec083bf1f12d863d23ad89de223a14ce9543a8bb6d77e66fb1937f`). Its
+  comment says the table was "mostly generated from the assignment table in the
+  appendix to Chapter 9 of Annex 10 Vol III, Second Edition, July 2007 (with
+  amendments through 88-A, 14/11/2013)".
+- Made with `python -I docs/make_icao_ranges.py flags.js adsb/data/icao_ranges.csv`:
+  its 207 blocks, in its order, as hex start and end, country and code. Order
+  matters: an address belongs to the first block that holds it, so a territory
+  (Bermuda, the Cayman Islands, ...) is listed before the United Kingdom's whole
+  block, and Hong Kong before China's.
+- One correction: flags.js gives the Cook Islands (901000-9017FF) the code `sk`,
+  which ISO 3166 gives Slovakia; here it is `ck`. `tests/test_countries.py`
+  checks both.
+
+Licence: tar1090 is licensed under the GNU General Public License, version 2
+or later (its `LICENSE` file). What this file takes from it is the list of
+address blocks and the states they are allocated to, which is ICAO's
+allocation; the table and its source are recorded here so either can be
+checked or replaced.

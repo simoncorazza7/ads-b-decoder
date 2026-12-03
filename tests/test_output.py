@@ -541,3 +541,11 @@ def test_describe_a_gnss_height_position() -> None:
     d = demodulated(f"{msg:028X}")
     line = describe(d, decode_extended_squitter(d.message))
     assert " DF17 40621D position even GNSS 38300 ft cpr " in line
+
+
+def test_the_table_gives_the_country_of_registration() -> None:
+    from adsb.countries import AddressBlocks
+
+    tracker, _ = tracked()  # 4840D6: the Netherlands' block
+    lines = render_table(tracker, 3.0, AddressBlocks.load()).splitlines()
+    assert lines[0].split()[-1] == "CTRY" and lines[2].split()[-1] == "NL"

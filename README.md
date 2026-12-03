@@ -32,7 +32,8 @@ samples to the map, explained in the code and checked against the established to
 - **Gets weather from aircraft:** from Comm-B replies it works out wind and outside air
   temperature at the aircraft's altitude, using NOAA's World Magnetic Model for the
   heading correction.
-- **Tracks aircraft:** an aircraft table with position sanity checks and expiry.
+- **Tracks aircraft:** an aircraft table with position sanity checks and expiry, and
+  the country each is registered in, from ICAO's address blocks.
 - **Shows them:** a terminal table, and a Leaflet web map with rotated icons, trails,
   range rings and the receiver's coverage outline.
 - **Feeds other software:** dump1090-style `aircraft.json` (for LED flight displays and

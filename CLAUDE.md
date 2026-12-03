@@ -77,6 +77,7 @@ python docs/gain_sweep.py                           # the dongle's best gain: ch
 python docs/signal_plot.py --ifile data/modes1.bin  # raw byte histogram and real pulses, from any recording
 python docs/m8_live.py                              # M8 criterion: the live hour from the dongle, writes docs/m8_live.md
 python docs/range_plot.py                           # polar range plot: synthetic demo, or --from public/data/range.json
+python -I docs/make_icao_ranges.py flags.js adsb/data/icao_ranges.csv   # the country table, from tar1090 (adsb/data/README.md)
 ```
 
 ## Layout
@@ -100,6 +101,7 @@ adsb/
   meteo.py        wind and temperature from Comm-B speeds and heading
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF
   coverage.py     range outline: the farthest position heard in each 5-degree sector
+  countries.py    the country an ICAO address belongs to; blocks in adsb/data/icao_ranges.csv
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json, receiver.json and antirez's data.json writers, real-time pacing
