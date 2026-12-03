@@ -96,7 +96,8 @@ adsb/
   bits.py         1-indexed bit-field helpers
   decode/         ident.py, altitude.py, position.py (CPR), velocity.py, status.py (TC 28/29/31),
                   surveillance.py (DF0/4/5/16/20/21), commb.py (Comm-B registers and their inference),
-                  surface.py (TC 5-8: movement, ground track, surface CPR)
+                  surface.py (TC 5-8: movement, ground track, surface CPR),
+                  integrity.py (NIC and Rc from type code and supplements, version 0's NACp and SIL)
   encode/         encoders for the same message types
   meteo.py        wind and temperature from Comm-B speeds and heading
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF

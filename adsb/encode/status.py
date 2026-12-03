@@ -60,8 +60,9 @@ def target_state_me(state: TargetState) -> int:
 
 
 def operational_status_me(status: OperationalStatus) -> int:
-    """TC 31. nic_baro and sil_supplement are sent only where the subtype and
-    version define them (see decode/status.py)."""
+    """TC 31. nic_baro, sil_supplement and gva are sent only where the subtype
+    and version define them (see decode/status.py); SDA, NIC-C and a surface
+    NACv are part of the capability class and operational mode codes."""
     if status.subtype not in (0, 1):
         raise ValueError(f"operational status subtype must be 0 or 1, not {status.subtype}")
     return (
@@ -72,6 +73,7 @@ def operational_status_me(status: OperationalStatus) -> int:
         | put_me_bits(status.version, 41, 43)
         | put_me_bits(status.nic_supplement_a, 44, 44)
         | put_me_bits(status.nac_p, 45, 48)
+        | put_me_bits(status.gva or 0, 49, 50)
         | put_me_bits(status.sil, 51, 52)
         | put_me_bits(status.nic_baro or 0, 53, 53)
         | put_me_bits(status.hrd, 54, 54)

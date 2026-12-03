@@ -123,7 +123,14 @@ def test_aircraft_json_uses_readsb_fields_and_formats() -> None:
         "category",
         "lat",
         "lon",
+        "nic",
+        "rc",
         "seen_pos",
+        "version",
+        "nac_p",
+        "nac_v",
+        "sil",
+        "sil_type",
         "messages",
         "seen",
         "rssi",
@@ -134,6 +141,10 @@ def test_aircraft_json_uses_readsb_fields_and_formats() -> None:
     assert a["gs"] == 159.2 and a["track"] == 182.88  # 1 and 2 decimals
     assert a["lat"] == round(a["lat"], 6) and abs(a["lat"] - 52.3) < 1e-4
     assert (a["seen_pos"], a["seen"], a["messages"], a["rssi"]) == (1.35, 1.4, 4, -10.0)
+    # With no operational status, readsb takes an ADS-B aircraft to be version 0
+    # and reads NACp and SIL from its position's type code (TC 11: NIC 8, 0.1 NM).
+    assert (a["nic"], a["rc"], a["version"], a["nac_p"], a["nac_v"]) == (8, 186, 0, 8, 0)
+    assert (a["sil"], a["sil_type"]) == (2, "unknown")
 
 
 def test_aircraft_json_leaves_out_what_is_unknown() -> None:
@@ -422,6 +433,9 @@ def test_aircraft_json_gives_status_fields_in_readsbs_order() -> None:
         "nic_baro",
         "nac_p",
         "sil",
+        "sil_type",
+        "gva",
+        "sda",
         "messages",
         "seen",
         "rssi",
@@ -434,6 +448,7 @@ def test_aircraft_json_gives_status_fields_in_readsbs_order() -> None:
     )
     assert entry["nav_modes"] == ["autopilot", "althold", "lnav", "tcas"]
     assert (entry["version"], entry["nic_baro"], entry["nac_p"], entry["sil"]) == (2, 1, 10, 3)
+    assert (entry["sil_type"], entry["gva"], entry["sda"]) == ("perhour", 0, 0)
 
 
 def test_status_summaries() -> None:

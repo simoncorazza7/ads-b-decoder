@@ -8,7 +8,8 @@ ME bits:
 
     1-5    type code: 9-18 barometric altitude, 20-22 GNSS height
     6-7    surveillance status
-    8      NIC-B (single-antenna flag in version 0)
+    8      NIC-B, NIC supplement B (a single-antenna flag before version 2;
+           see decode/integrity.py)
     9-20   altitude (see decode/altitude.py)
     21     T: time synchronised to UTC
     22     F: CPR format, 0 even, 1 odd
@@ -90,6 +91,7 @@ class AirbornePosition:
     lat_cpr: int
     lon_cpr: int
     alt_geom_ft: int | None = None  # TC 20-22's GNSS height, read as dump1090-fa reads it
+    nic_b: int = 0
 
     @property
     def cpr(self) -> tuple[int, int]:
@@ -115,6 +117,7 @@ def decode_airborne_position(msg: int) -> AirbornePosition:
         lat_cpr=me_bits(msg, 23, 39),
         lon_cpr=me_bits(msg, 40, 56),
         alt_geom_ft=altitude_ft if gnss else None,
+        nic_b=me_bits(msg, 8, 8),
     )
 
 

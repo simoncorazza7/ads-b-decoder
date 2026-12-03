@@ -54,11 +54,24 @@ Operational status (TC 31): capabilities, version and integrity
     41-43  ADS-B version: 0, 1 or 2
     44     NIC supplement A
     45-48  NACp
+    49-50  GVA, geometric vertical accuracy (airborne, version 2)
     51-52  SIL
     53     NIC-baro, for airborne messages from version 1 on (for surface ones
            this bit means something else)
     54     heading reference: 0 true north, 1 magnetic north
     55     SIL supplement, version 2 only
+
+Three more fields sit inside the raw codes, in version 2 only, and only when
+the codes' first two bits (their format) are 0; they are properties of
+OperationalStatus, read where readsb reads them:
+
+    31-32  SDA, system design assurance (in the operational mode codes)
+    17-19  NACv, for a surface aircraft (in its capability class codes)
+    20     NIC supplement C, likewise
+
+decode/integrity.py says what NACp, GVA, SDA and the NIC supplements mean.
+pyModeS decodes none of GVA, SDA, NIC-C or the surface NACv; tests check the
+last three against its raw codes.
 """
 
 from dataclasses import dataclass
@@ -123,6 +136,31 @@ class OperationalStatus:
     sil_supplement: int | None  # version 2 only
     capability_class: int
     operational_mode: int
+    gva: int | None = None  # airborne, version 2 only
+
+    @property
+    def sda(self) -> int | None:
+        """ME 31-32: version 2, operational mode format (ME 25-26) 0."""
+        if self.version != 2 or self.operational_mode >> 14:
+            return None
+        return (self.operational_mode >> 8) & 0b11
+
+    def _surface_capability(self, shift: int, mask: int) -> int | None:
+        """A field of a version 2 surface aircraft's capability class codes, whose
+        format (ME 9-10) is 0. ME bit n is bit 24 - n of the 16-bit codes."""
+        if self.version != 2 or self.subtype != 1 or self.capability_class >> 14:
+            return None
+        return (self.capability_class >> shift) & mask
+
+    @property
+    def nac_v(self) -> int | None:
+        """ME 17-19 of a version 2 surface status."""
+        return self._surface_capability(5, 0b111)
+
+    @property
+    def nic_supplement_c(self) -> int | None:
+        """ME 20 of a version 2 surface status."""
+        return self._surface_capability(4, 1)
 
 
 def decode_aircraft_status(msg: int) -> AircraftStatus | None:
@@ -179,4 +217,5 @@ def decode_operational_status(msg: int) -> OperationalStatus | None:
         sil_supplement=me_bits(msg, 55, 55) if version == 2 else None,
         capability_class=me_bits(msg, 9, 24),
         operational_mode=me_bits(msg, 25, 40),
+        gva=me_bits(msg, 49, 50) if subtype == 0 and version == 2 else None,
     )

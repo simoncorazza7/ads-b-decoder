@@ -1,5 +1,5 @@
 {"now":30.0,"messages":469,"aircraft":[
-{"hex":"a00642","flight":"XDU1191 ","alt_baro":5175,"gs":249.6,"track":314.51,"baro_rate":0,"category":"A3","lat":52.113601,"lon":3.529593,"seen_pos":0.159,"messages":156,"seen":0.2,"rssi":-23.1},
-{"hex":"af266a","flight":"UUS6222 ","alt_baro":24375,"gs":297.1,"track":181.54,"baro_rate":0,"category":"A2","lat":51.842434,"lon":5.508194,"seen_pos":0.408,"messages":156,"seen":0.3,"rssi":-21.8},
-{"hex":"f1e54a","flight":"ZVX8234 ","alt_baro":23025,"gs":164.2,"track":13.02,"baro_rate":0,"category":"A4","lat":52.697845,"lon":6.304779,"seen_pos":0.021,"messages":157,"seen":0.0,"rssi":-21.4}
+{"hex":"a00642","flight":"XDU1191 ","alt_baro":5175,"gs":249.6,"track":314.51,"baro_rate":0,"category":"A3","lat":52.113601,"lon":3.529593,"nic":8,"rc":186,"seen_pos":0.159,"version":0,"nac_p":8,"nac_v":0,"sil":2,"sil_type":"unknown","messages":156,"seen":0.2,"rssi":-23.1},
+{"hex":"af266a","flight":"UUS6222 ","alt_baro":24375,"gs":297.1,"track":181.54,"baro_rate":0,"category":"A2","lat":51.842434,"lon":5.508194,"nic":8,"rc":186,"seen_pos":0.408,"version":0,"nac_p":8,"nac_v":0,"sil":2,"sil_type":"unknown","messages":156,"seen":0.3,"rssi":-21.8},
+{"hex":"f1e54a","flight":"ZVX8234 ","alt_baro":23025,"gs":164.2,"track":13.02,"baro_rate":0,"category":"A4","lat":52.697845,"lon":6.304779,"nic":8,"rc":186,"seen_pos":0.021,"version":0,"nac_p":8,"nac_v":0,"sil":2,"sil_type":"unknown","messages":157,"seen":0.0,"rssi":-21.4}
 ]}

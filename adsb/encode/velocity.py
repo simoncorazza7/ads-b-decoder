@@ -1,6 +1,6 @@
 """Encode airborne velocity (TC 19), subtypes 1-4. See decode/velocity.py for the layout.
 
-Bits 9-13 (intent change, IFR capability, NACv) and 47-48 (reserved) are left 0.
+Bits 9-10 (intent change, IFR capability) and 47-48 (reserved) are left 0.
 """
 
 import math
@@ -36,10 +36,12 @@ def _signed_field(name: str, value: float | None, step: float, max_field: int) -
     return int(value < 0), field
 
 
-def _vertical_bits(
-    vrate_fpm: float | None, vrate_source: str, gnss_minus_baro_ft: float | None
+def _shared_bits(
+    vrate_fpm: float | None, vrate_source: str, gnss_minus_baro_ft: float | None, nac_v: int
 ) -> int:
-    """The fields every subtype shares: vertical rate, and GNSS minus baro."""
+    """The fields every subtype shares: NACv, vertical rate, and GNSS minus baro."""
+    if not 0 <= nac_v <= 7:
+        raise ValueError(f"NACv must be 0-7, not {nac_v}")
     if vrate_source not in VRATE_SOURCES:
         raise ValueError(f"vertical-rate source must be GNSS or BARO, not {vrate_source!r}")
     sign, field = _signed_field("vertical rate", vrate_fpm, VRATE_STEP_FPM, MAX_VRATE_FIELD)
@@ -47,7 +49,8 @@ def _vertical_bits(
         "GNSS minus baro", gnss_minus_baro_ft, DIFF_STEP_FT, MAX_DIFF_FIELD
     )
     return (
-        put_me_bits(VRATE_SOURCES[vrate_source], 36, 36)
+        put_me_bits(nac_v, 11, 13)
+        | put_me_bits(VRATE_SOURCES[vrate_source], 36, 36)
         | put_me_bits(sign, 37, 37)
         | put_me_bits(field, 38, 46)
         | put_me_bits(diff_sign, 49, 49)
@@ -63,12 +66,13 @@ def ground_velocity_me(
     vrate_source: str = "GNSS",
     supersonic: bool = False,
     gnss_minus_baro_ft: float | None = None,
+    nac_v: int = 0,
 ) -> int:
     """Return the ME for a ground-velocity message (subtype 1, or 2 if supersonic).
 
     East and north are positive; None means unavailable. Speeds round to 1 kt
     (4 kt supersonic), the vertical rate to 64 ft/min, the GNSS-minus-baro
-    difference to 25 ft.
+    difference to 25 ft. nac_v is the velocity's accuracy category, 0-7.
     """
     subtype, step = (2, SUPERSONIC_FACTOR) if supersonic else (1, 1)
     e_sign, e_field = _signed_field("east speed", v_e_kt, step, MAX_FIELD)
@@ -80,7 +84,7 @@ def ground_velocity_me(
         | put_me_bits(e_field, 15, 24)
         | put_me_bits(n_sign, 25, 25)
         | put_me_bits(n_field, 26, 35)
-        | _vertical_bits(vrate_fpm, vrate_source, gnss_minus_baro_ft)
+        | _shared_bits(vrate_fpm, vrate_source, gnss_minus_baro_ft, nac_v)
     )
 
 
@@ -93,11 +97,12 @@ def air_velocity_me(
     vrate_source: str = "BARO",
     supersonic: bool = False,
     gnss_minus_baro_ft: float | None = None,
+    nac_v: int = 0,
 ) -> int:
     """Return the ME for an airspeed message (subtype 3, or 4 if supersonic).
 
     The heading rounds to 360/1024 degrees and the airspeed to 1 kt (4 kt
-    supersonic); None means unavailable.
+    supersonic); None means unavailable. nac_v as for ground_velocity_me.
     """
     if airspeed_type not in AIRSPEED_TYPES:
         raise ValueError(f"airspeed type must be IAS or TAS, not {airspeed_type!r}")
@@ -120,5 +125,5 @@ def air_velocity_me(
         | put_me_bits(heading_field, 15, 24)
         | put_me_bits(AIRSPEED_TYPES[airspeed_type], 25, 25)
         | put_me_bits(airspeed_field, 26, 35)
-        | _vertical_bits(vrate_fpm, vrate_source, gnss_minus_baro_ft)
+        | _shared_bits(vrate_fpm, vrate_source, gnss_minus_baro_ft, nac_v)
     )

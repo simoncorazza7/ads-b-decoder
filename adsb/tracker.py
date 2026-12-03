@@ -43,6 +43,21 @@ CLAUDE.md's policy, with the details agreed for M5:
 - A surface position puts the aircraft on the ground; an airborne position or
   velocity, in the air.
 
+Accuracy and integrity (decode/integrity.py) are kept as readsb keeps them:
+
+- An aircraft heard on ADS-B is taken to be version 0 until an operational
+  status (TC 31) gives its version. While it is version 0, each message's type
+  code gives its NACp and SIL (V0_NAC_P, V0_SIL), as readsb does.
+- TC 31 gives NIC-A, NACp and SIL only from version 1 (version 0 doesn't define
+  those bits); SIL's type is "unknown" in version 1 and from TC 29, and per hour
+  or per sample from version 2's SIL supplement. A known type is never replaced
+  by "unknown".
+- Each position frame gets the NIC and Rc its type code and the supplements
+  known when it arrives give. A pair's fix takes the worse of its two frames
+  (the smaller NIC, the larger Rc); a frame decoded against the last fix takes
+  the smaller of its own and the last fix's NIC, and likewise the smaller Rc,
+  as readsb's doLocalCPR does; one decoded against the receiver keeps its own.
+
 An aircraft is forgotten after expiry_s (60 s) without any message. Times are
 message times: sample index / 2 MS/s for files, so a replay is deterministic.
 """
@@ -52,8 +67,8 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from adsb.bits import bits
-from adsb.decode import Payload, decode_message
+from adsb.bits import bits, me_bits
+from adsb.decode import DF18_ADSB_CFS, Payload, decode_message
 from adsb.decode.commb import (
     CommB,
     CommBIdentification,
@@ -65,6 +80,7 @@ from adsb.decode.commb import (
     resolve,
 )
 from adsb.decode.ident import INVALID_CHAR, Identification
+from adsb.decode.integrity import V0_NAC_P, V0_SIL, nic_rc
 from adsb.decode.position import AirbornePosition, cpr_global, cpr_local
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.surface import SurfacePosition, cpr_surface_global
@@ -128,6 +144,8 @@ class CprFrame:
     lat_cpr: int
     lon_cpr: int
     t_s: float
+    nic: int = 0  # what the frame's type code and the known supplements give
+    rc: int = 0
 
 
 @dataclass
@@ -147,10 +165,18 @@ class Aircraft:
     nav_qnh_hpa: float | None = None
     nav_heading_deg: float | None = None
     nav_modes: tuple[str, ...] | None = None  # readsb's names of the engaged modes
-    version: int | None = None  # ADS-B version (TC 31)
-    nac_p: int | None = None  # integrity: the latest of TC 29 and TC 31
+    version: int | None = None  # ADS-B version (TC 31); 0 until then, once heard on ADS-B
+    nac_p: int | None = None  # integrity (decode/integrity.py): the latest given
+    nac_v: int | None = None
     sil: int | None = None
+    sil_type: str | None = None  # readsb's "unknown", "perhour" or "persample"
     nic_baro: int | None = None
+    gva: int | None = None
+    sda: int | None = None
+    nic_a: int = 0  # NIC supplements A and C from TC 31 (0 until known, as readsb)
+    nic_c: int = 0
+    pos_nic: int | None = None  # the NIC and Rc of the current position
+    pos_rc: int | None = None
     # From Comm-B (BDS 5,0 and 6,0), and what they give together:
     tas_kt: int | None = None
     ias_kt: int | None = None
@@ -221,6 +247,16 @@ def aircraft_key(message: Message) -> int:
     return key
 
 
+def adsb_type_code(message: Message) -> int | None:
+    """The type code of an ADS-B message the decoders read (DF17, or DF18 CF 0
+    or 1), or None for anything else."""
+    if message.df == 17 or (
+        message.df == 18 and bits(message.raw, message.nbits, 6, 8) in DF18_ADSB_CFS
+    ):
+        return me_bits(message.raw, 1, 5)
+    return None
+
+
 class Tracker:
     def __init__(
         self,
@@ -256,17 +292,27 @@ class Tracker:
         aircraft.rssi_history.append(d.rssi_dbfs)
         self.messages += 1
 
+        tc = adsb_type_code(d.message)
+        if tc is not None:
+            if aircraft.version is None:
+                aircraft.version = 0  # as readsb assumes, until TC 31 says otherwise
+            if aircraft.version == 0 and tc in V0_NAC_P:
+                aircraft.nac_p = V0_NAC_P[tc]
+                self._set_sil(aircraft, V0_SIL[tc], "unknown")
+
         if isinstance(payload, Identification):
             if INVALID_CHAR not in payload.callsign:
                 aircraft.callsign = payload.callsign
             aircraft.category = f"{CATEGORY_SET[payload.tc]}{payload.category}"
         elif isinstance(payload, GroundVelocity):
             aircraft.on_ground = False
+            aircraft.nac_v = payload.nac_v
             if payload.gs_kt is not None:
                 aircraft.gs_kt, aircraft.track_deg = payload.gs_kt, payload.track_deg
             self._vertical(aircraft, payload, d.t_s)
         elif isinstance(payload, AirVelocity):
             aircraft.on_ground = False
+            aircraft.nac_v = payload.nac_v
             self._vertical(aircraft, payload, d.t_s)
         elif isinstance(payload, AirbornePosition | SurfacePosition):
             surface = isinstance(payload, SurfacePosition)
@@ -298,11 +344,31 @@ class Tracker:
         elif isinstance(payload, TargetState):
             self._target_state(aircraft, payload)
         elif isinstance(payload, OperationalStatus):
-            aircraft.version = payload.version
-            aircraft.nac_p, aircraft.sil = payload.nac_p, payload.sil
-            if payload.nic_baro is not None:
-                aircraft.nic_baro = payload.nic_baro
+            self._operational_status(aircraft, payload)
         return None
+
+    @staticmethod
+    def _set_sil(aircraft: Aircraft, sil: int, sil_type: str) -> None:
+        """A SIL and how it is counted; "unknown" never replaces a known type."""
+        aircraft.sil = sil
+        if aircraft.sil_type is None or sil_type != "unknown":
+            aircraft.sil_type = sil_type
+
+    def _operational_status(self, aircraft: Aircraft, status: OperationalStatus) -> None:
+        """Version and integrity from TC 31, as readsb takes them."""
+        aircraft.version = status.version
+        if status.version in (1, 2):  # version 0 (and 3-7) define none of these
+            aircraft.nic_a, aircraft.nac_p = status.nic_supplement_a, status.nac_p
+            if status.sil_supplement is None:
+                sil_type = "unknown"
+            else:
+                sil_type = "persample" if status.sil_supplement else "perhour"
+            self._set_sil(aircraft, status.sil, sil_type)
+        for name in ("nic_baro", "gva", "sda", "nac_v"):
+            if (value := getattr(status, name)) is not None:
+                setattr(aircraft, name, value)
+        if status.nic_supplement_c is not None:
+            aircraft.nic_c = status.nic_supplement_c
 
     @staticmethod
     def _reply(aircraft: Aircraft, reply: ReplyAltitude | Identity, t_s: float) -> None:
@@ -416,7 +482,8 @@ class Tracker:
                 "tcas": state.tcas_operational,
             }
             aircraft.nav_modes = tuple(name for name, on in flags.items() if on)
-        aircraft.nac_p, aircraft.nic_baro, aircraft.sil = state.nac_p, state.nic_baro, state.sil
+        aircraft.nac_p, aircraft.nic_baro = state.nac_p, state.nic_baro
+        Tracker._set_sil(aircraft, state.sil, "unknown")  # readsb ignores TC 29's SIL supplement
 
     def expire(self, now_s: float) -> None:
         """Forget aircraft silent for more than expiry_s."""
@@ -440,7 +507,9 @@ class Tracker:
         self, aircraft: Aircraft, pos: AirbornePosition | SurfacePosition, t_s: float
     ) -> Fix | None:
         surface = isinstance(pos, SurfacePosition)
-        frame = CprFrame(pos.lat_cpr, pos.lon_cpr, t_s)
+        nic_b = 0 if surface else pos.nic_b  # surface positions have no NIC-B
+        nic, rc = nic_rc(pos.tc, aircraft.version or 0, aircraft.nic_a, nic_b, aircraft.nic_c)
+        frame = CprFrame(pos.lat_cpr, pos.lon_cpr, t_s, nic, rc)
         # Airborne and surface frames are kept apart: they never make a pair.
         even_slot, odd_slot = ("surface_even", "surface_odd") if surface else ("even", "odd")
         other = getattr(aircraft, even_slot if pos.cpr_odd else odd_slot)
@@ -448,8 +517,10 @@ class Tracker:
 
         last = aircraft.position
         candidate, from_pair = None, False
+        integrity = (nic, rc)
         if other is not None and t_s - other.t_s <= PAIR_WINDOW_S:
             even, odd = (other, frame) if pos.cpr_odd else (frame, other)
+            integrity = (min(even.nic, odd.nic), max(even.rc, odd.rc))  # the worse of each
             even_cpr, odd_cpr = (even.lat_cpr, even.lon_cpr), (odd.lat_cpr, odd.lon_cpr)
             if not surface:
                 candidate = cpr_global(even_cpr, odd_cpr, odd_newer=pos.cpr_odd)
@@ -466,8 +537,13 @@ class Tracker:
             if surface:
                 fresh = t_s - last.t_s <= LOCAL_REF_MAX_AGE_S
                 reference = (last.lat_deg, last.lon_deg) if fresh else None
+                against_last = True
             else:
-                reference = self._local_reference(last, t_s)
+                reference, against_last = self._local_reference(last, t_s)
+            integrity = (nic, rc)
+            if against_last and aircraft.pos_nic is not None and aircraft.pos_rc is not None:
+                # readsb's doLocalCPR: the smaller NIC, and the smaller Rc too.
+                integrity = (min(nic, aircraft.pos_nic), min(rc, aircraft.pos_rc))
             if reference is not None:
                 candidate = cpr_local(
                     pos.lat_cpr,
@@ -491,6 +567,7 @@ class Tracker:
             return None
 
         aircraft.position, aircraft.rejections = fix, 0
+        aircraft.pos_nic, aircraft.pos_rc = integrity
         return fix
 
     def _surface_pair_reference(self, last: Fix | None) -> tuple[float, float] | None:
@@ -500,16 +577,17 @@ class Tracker:
             return last.lat_deg, last.lon_deg
         return self.receiver
 
-    def _local_reference(self, last: Fix, t_s: float) -> tuple[float, float] | None:
-        """What to decode a lone frame against: the last fix if it is recent,
-        otherwise the receiver if the last fix was close enough to it."""
+    def _local_reference(self, last: Fix, t_s: float) -> tuple[tuple[float, float] | None, bool]:
+        """What to decode a lone frame against, and whether that is the last fix:
+        the last fix if it is recent, otherwise the receiver if the last fix was
+        close enough to it, otherwise nothing."""
         if t_s - last.t_s <= LOCAL_REF_MAX_AGE_S:
-            return last.lat_deg, last.lon_deg
+            return (last.lat_deg, last.lon_deg), True
         if self.receiver is not None and great_circle_m(
             *self.receiver, last.lat_deg, last.lon_deg
         ) <= (RECEIVER_REF_MAX_NM * METERS_PER_NM):
-            return self.receiver
-        return None
+            return self.receiver, False
+        return None, False
 
     def _in_range(self, fix: Fix) -> bool:
         if self.receiver is None:

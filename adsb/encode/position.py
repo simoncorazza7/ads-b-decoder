@@ -53,18 +53,22 @@ def airborne_position_me(
     odd: bool,
     tc: int = 11,
     gillham: bool = False,
+    nic_b: int = 0,
 ) -> int:
     """Return the ME field of an airborne position message: alt_ft is barometric
     altitude for TC 9-18 and GNSS height for TC 20-22, coded alike, in 25 ft
     steps, or with gillham=True in Gillham code (100 ft steps).
 
-    T, surveillance status and NIC-B are left 0.
+    nic_b is NIC supplement B (ME 8), 0 or 1. T and surveillance status are left 0.
     """
     if tc not in BARO_TCS and tc not in GNSS_TCS:
         raise ValueError(f"TC {tc} is not an airborne position type (9-18 or 20-22)")
+    if nic_b not in (0, 1):
+        raise ValueError(f"NIC-B must be 0 or 1, not {nic_b}")
     lat_cpr, lon_cpr = cpr_encode(lat, lon, odd=odd)
     return (
         put_me_bits(tc, 1, 5)
+        | put_me_bits(nic_b, 8, 8)
         | put_me_bits(encode_ac12(alt_ft, gillham=gillham), 9, 20)
         | put_me_bits(int(odd), 22, 22)
         | put_me_bits(lat_cpr, 23, 39)

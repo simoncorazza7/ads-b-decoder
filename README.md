@@ -32,8 +32,10 @@ samples to the map, explained in the code and checked against the established to
 - **Gets weather from aircraft:** from Comm-B replies it works out wind and outside air
   temperature at the aircraft's altitude, using NOAA's World Magnetic Model for the
   heading correction.
-- **Tracks aircraft:** an aircraft table with position sanity checks and expiry, and
-  the country each is registered in, from ICAO's address blocks.
+- **Tracks aircraft:** an aircraft table with position sanity checks and expiry, the
+  country each is registered in (from ICAO's address blocks), and how far each
+  position can be trusted (NIC and its containment radius, NACp, SIL), as readsb
+  reports it.
 - **Shows them:** a terminal table, and a Leaflet web map with icons rotated to track
   and coloured by altitude, trails, range rings, the receiver's coverage outline, and a
   sortable aircraft list beside the map.

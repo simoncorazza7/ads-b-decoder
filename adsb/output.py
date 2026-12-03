@@ -15,8 +15,9 @@ each aircraft with, in readsb's order:
 - squawk (four octal digits, from DF5/21 replies or TC 28), emergency, category;
 - the autopilot's settings from TC 29: nav_qnh (1), nav_altitude_mcp or
   nav_altitude_fms, nav_heading (1), nav_modes;
-- lat and lon (6), seen_pos (3);
-- version, nic_baro, nac_p and sil (TC 29 and 31);
+- lat and lon (6), the position's nic and rc (metres), seen_pos (3);
+- version, nic_baro, nac_p, nac_v, sil, sil_type, gva and sda (TC 19, 29 and 31,
+  and for version 0 the position type code: decode/integrity.py, tracker.py);
 - messages, seen (1) and rssi (1).
 
 Unknown fields are left out. For file input "now" is file time, so replays are
@@ -195,8 +196,10 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
     if a.position is not None:
         entry["lat"] = round(a.position.lat_deg, 6)
         entry["lon"] = round(a.position.lon_deg, 6)
+        if a.pos_nic is not None and a.pos_rc is not None:
+            entry["nic"], entry["rc"] = a.pos_nic, a.pos_rc
         entry["seen_pos"] = round(now_s - a.position.t_s, 3)
-    for name in ("version", "nic_baro", "nac_p", "sil"):
+    for name in ("version", "nic_baro", "nac_p", "nac_v", "sil", "sil_type", "gva", "sda"):
         if (value := getattr(a, name)) is not None:
             entry[name] = value
     entry["messages"] = a.messages

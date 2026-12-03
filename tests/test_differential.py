@@ -58,6 +58,7 @@ def test_barometric_position(tc: int, rest: int) -> None:
     assert isinstance(ours, AirbornePosition)
     assert ours.tc == theirs["typecode"]
     assert ours.alt_baro_ft == theirs["altitude"]
+    assert ours.nic_b == theirs["nic_b"]
     assert (int(ours.cpr_odd), ours.lat_cpr, ours.lon_cpr) == (
         theirs["cpr_format"],
         theirs["cpr_lat"],
@@ -71,6 +72,7 @@ def test_gnss_position_cpr_fields(tc: int, rest: int) -> None:
     ours, theirs = both_decode(tc, rest)
     assert isinstance(ours, AirbornePosition)
     assert ours.alt_baro_ft is None  # GNSS height: referees disagree on units
+    assert ours.nic_b == theirs["nic_b"]
     assert (ours.tc, int(ours.cpr_odd), ours.lat_cpr, ours.lon_cpr) == (
         theirs["typecode"],
         theirs["cpr_format"],
@@ -81,6 +83,7 @@ def test_gnss_position_cpr_fields(tc: int, rest: int) -> None:
 
 def assert_same_vertical_rate(ours: GroundVelocity | AirVelocity, theirs: dict) -> None:
     assert (ours.vrate_fpm, ours.vrate_source) == (theirs["vertical_rate"], theirs["vr_source"])
+    assert ours.nac_v == theirs["nac_v"]
 
 
 @EXAMPLES
@@ -165,6 +168,14 @@ def test_operational_status(subtype: int, rest: int) -> None:
     )
     assert ours.nic_baro == theirs.get("nic_baro")
     assert ours.sil_supplement == theirs.get("sil_supplement")
+    # pyModeS gives the capability and operational-mode codes raw; the fields in
+    # them are where readsb reads them, in version 2 only (ME 25-26 and 9-10 say
+    # the codes' format, which must be 0).
+    cc, om, v2 = theirs["capability_class"], theirs["operational_mode"], theirs["version"] == 2
+    assert ours.sda == ((om >> 8) & 0b11 if v2 and om >> 14 == 0 else None)
+    surface_v2 = v2 and subtype == 1 and cc >> 14 == 0
+    assert ours.nac_v == ((cc >> 5) & 0b111 if surface_v2 else None)
+    assert ours.nic_supplement_c == ((cc >> 4) & 1 if surface_v2 else None)
 
 
 @EXAMPLES

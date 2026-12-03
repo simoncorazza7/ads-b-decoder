@@ -228,9 +228,10 @@ def test_reserved_operational_status_subtypes_are_not_decoded(subtype: int) -> N
     st.integers(0, 1),
     st.integers(0, 0xFFFF),
     st.integers(0, 0xFFFF),
+    st.integers(0, 3),
 )
 def test_operational_status_round_trip(
-    subtype, version, nic_a, nac_p, sil, hrd, nic_baro, sil_supplement, cc, om
+    subtype, version, nic_a, nac_p, sil, hrd, nic_baro, sil_supplement, cc, om, gva
 ) -> None:
     status = OperationalStatus(
         subtype=subtype,
@@ -243,6 +244,7 @@ def test_operational_status_round_trip(
         sil_supplement=sil_supplement if version == 2 else None,
         capability_class=cc,
         operational_mode=om,
+        gva=gva if subtype == 0 and version == 2 else None,
     )
     me = operational_status_me(status)
     assert decoded(me) == status

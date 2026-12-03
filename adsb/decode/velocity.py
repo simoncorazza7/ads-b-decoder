@@ -7,6 +7,7 @@ ME bits shared by every subtype:
 
     1-5    type code 19
     6-8    subtype
+    11-13  NACv, the velocity's accuracy (NUCr in version 0; see decode/integrity.py)
     36     vertical-rate source: 0 GNSS, 1 barometric
     37     vertical-rate sign: 1 = descending
     38-46  vertical rate: (value - 1) * 64 ft/min; 0 = unavailable
@@ -45,7 +46,7 @@ Subtypes 0 and 5-7 are reserved and return None. dump1090-fa ignores them too;
 pyModeS still reports their vertical rate. That difference is deliberate
 (decided 2026-10-09).
 
-Not decoded yet: intent change, IFR capability and NACv (bits 9-13).
+Not decoded: intent change and IFR capability (bits 9-10).
 """
 
 import math
@@ -73,6 +74,7 @@ class GroundVelocity:
     vrate_fpm: int | None  # climbing positive
     vrate_source: str  # "GNSS" or "BARO"
     gnss_minus_baro_ft: int | None = None
+    nac_v: int = 0
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,7 @@ class AirVelocity:
     vrate_fpm: int | None
     vrate_source: str
     gnss_minus_baro_ft: int | None = None
+    nac_v: int = 0
 
 
 def _signed(magnitude_field: int, negative: int, scale: int) -> int | None:
@@ -112,6 +115,7 @@ def decode_velocity(msg: int) -> GroundVelocity | AirVelocity | None:
         if diff_field == DIFF_BEYOND
         else _signed(diff_field, me_bits(msg, 49, 49), DIFF_STEP_FT)
     )
+    nac_v = me_bits(msg, 11, 13)
 
     if subtype in GROUND_SUBTYPES:
         v_e = _signed(me_bits(msg, 15, 24), me_bits(msg, 14, 14), scale)
@@ -121,7 +125,7 @@ def decode_velocity(msg: int) -> GroundVelocity | AirVelocity | None:
             gs_kt = math.hypot(v_e, v_n)
             track_deg = math.degrees(math.atan2(v_e, v_n)) % 360
         return GroundVelocity(
-            subtype, v_e, v_n, gs_kt, track_deg, vrate_fpm, vrate_source, gnss_minus_baro_ft
+            subtype, v_e, v_n, gs_kt, track_deg, vrate_fpm, vrate_source, gnss_minus_baro_ft, nac_v
         )
 
     heading_deg = me_bits(msg, 15, 24) * HEADING_STEP_DEG if me_bits(msg, 14, 14) else None
@@ -135,4 +139,5 @@ def decode_velocity(msg: int) -> GroundVelocity | AirVelocity | None:
         vrate_fpm,
         vrate_source,
         gnss_minus_baro_ft,
+        nac_v,
     )

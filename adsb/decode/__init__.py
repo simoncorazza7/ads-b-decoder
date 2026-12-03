@@ -7,7 +7,7 @@ and hands its ME field to the decoder for its type code (ME bits 1-5):
     5-8     surface position        decode/surface.py
     9-18    airborne position       decode/position.py (barometric altitude)
     19      airborne velocity       decode/velocity.py
-    20-22   airborne position       decode/position.py (GNSS height, undecoded)
+    20-22   airborne position       decode/position.py (GNSS height)
     28      aircraft status         decode/status.py (subtype 1: emergency, squawk)
     29      target state, status    decode/status.py (subtype 1, DO-260B)
     31      operational status      decode/status.py
