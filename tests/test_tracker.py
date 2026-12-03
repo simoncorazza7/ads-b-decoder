@@ -663,3 +663,31 @@ def test_no_gnss_altitude_without_both_parts_or_on_the_ground() -> None:
     assert tracker.aircraft[ICAO].alt_geom_ft(1.0) is None  # no barometric altitude yet
     surface_pair(tracker, *AIRPORT, 2.0)
     assert tracker.aircraft[ICAO].alt_geom_ft(3.0) is None
+
+
+def gnss_position(lat: float, lon: float, *, odd: bool, height_ft: int) -> int:
+    """An airborne position with GNSS height (TC 20) in place of barometric altitude."""
+    return encode_extended_squitter(ICAO, airborne_position_me(lat, lon, height_ft, odd=odd, tc=20))
+
+
+def test_a_gnss_height_position_gives_a_fix_and_the_geometric_altitude() -> None:
+    tracker = Tracker()
+    feed(tracker, gnss_position(*NEAR, odd=False, height_ft=38_500), 1.0)
+    fix = feed(tracker, gnss_position(*NEAR, odd=True, height_ft=38_500), 1.5)
+    a = tracker.aircraft[ICAO]
+    assert fix is not None and a.alt_baro_ft is None
+    assert a.alt_geom_ft(2.0) == 38_500
+    assert a.alt_geom_ft(31.6) is None  # stale after 30 s, as readsb's
+
+
+def test_the_newer_of_gnss_height_and_baro_plus_difference_wins() -> None:
+    tracker = Tracker()
+    fix_pair(tracker, *NEAR, 1.0)  # baro 38,000 ft at 1.0 and 1.5 s
+    feed(tracker, velocity(250), 2.0)  # GNSS 250 ft above baro
+    a = tracker.aircraft[ICAO]
+    assert a.alt_geom_ft(2.0) == 38_250  # derived
+    feed(tracker, gnss_position(*NEAR, odd=False, height_ft=38_300), 3.0)
+    assert a.alt_geom_ft(3.0) == 38_300  # the GNSS height is newer than the baro altitude
+    fix_pair(tracker, *NEAR, 4.0)  # a newer baro altitude
+    assert a.alt_geom_ft(5.0) == 38_250
+    assert a.fresh_gnss_minus_baro(5.0) == 250 and a.fresh_gnss_minus_baro(32.1) is None

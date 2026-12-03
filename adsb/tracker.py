@@ -71,12 +71,14 @@ from adsb.decode.surface import SurfacePosition, cpr_surface_global
 from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated, Progress
+from adsb.message import Message
 from adsb.meteo import Wind, air_temperature_c, total_air_temperature_c, wind
 
 PAIR_WINDOW_S = 10.0
 LOCAL_REF_MAX_AGE_S = 30.0
 RECEIVER_REF_MAX_NM = 150.0  # half a latitude zone (180 NM) less a margin for travel
 GEOM_DELTA_MAX_AGE_S = 30.0  # readsb's: a GNSS-minus-baro difference older is stale
+GEOM_MAX_AGE_S = 30.0  # readsb's: a GNSS height older is stale
 MAX_SPEED_KT = 1500.0
 MOTION_MARGIN_M = 2000.0
 MAX_REJECTIONS = 3
@@ -137,6 +139,7 @@ class Aircraft:
     callsign: str | None = None
     category: str | None = None
     alt_baro_ft: int | None = None
+    alt_baro_t_s: float | None = None  # when alt_baro_ft was last heard
     squawk: str | None = None
     emergency: str | None = None  # readsb's name, from TC 28
     nav_altitude_mcp_ft: int | None = None  # the autopilot's selected altitude (TC 29)
@@ -166,6 +169,7 @@ class Aircraft:
     baro_rate_fpm: int | None = None
     geom_rate_fpm: int | None = None  # a vertical rate from GNSS
     gnss_minus_baro: tuple[float, int] | None = None  # (time, ft) from TC 19
+    gnss_height: tuple[float, int] | None = None  # (time, ft) from TC 20-22
     even: CprFrame | None = None
     odd: CprFrame | None = None
     surface_even: CprFrame | None = None  # surface frames, never paired with airborne ones
@@ -175,15 +179,29 @@ class Aircraft:
     rejections: int = 0
 
     def alt_geom_ft(self, now_s: float) -> int | None:
-        """Geometric (GNSS) altitude as readsb derives it: the barometric altitude
-        plus TC 19's GNSS-minus-baro difference, if that is at most
-        GEOM_DELTA_MAX_AGE_S old. None on the ground or without both parts."""
-        if self.on_ground or self.alt_baro_ft is None or self.gnss_minus_baro is None:
+        """Geometric (GNSS) altitude, as readsb keeps it: a GNSS height from a TC
+        20-22 position (at most GEOM_MAX_AGE_S old), or the barometric altitude plus
+        TC 19's GNSS-minus-baro difference (at most GEOM_DELTA_MAX_AGE_S old),
+        whichever was heard more recently: readsb derives the second only when the
+        barometric altitude is newer than its geometric one. None on the ground."""
+        if self.on_ground:
             return None
-        t_s, diff_ft = self.gnss_minus_baro
-        if now_s - t_s > GEOM_DELTA_MAX_AGE_S:
+        direct = None
+        if self.gnss_height is not None and now_s - self.gnss_height[0] <= GEOM_MAX_AGE_S:
+            direct = self.gnss_height
+        diff_ft = self.fresh_gnss_minus_baro(now_s)
+        derived = None
+        if self.alt_baro_ft is not None and self.alt_baro_t_s is not None and diff_ft is not None:
+            derived = (self.alt_baro_t_s, self.alt_baro_ft + diff_ft)
+        if direct is None or (derived is not None and derived[0] > direct[0]):
+            return None if derived is None else derived[1]
+        return direct[1]
+
+    def fresh_gnss_minus_baro(self, now_s: float) -> int | None:
+        """TC 19's GNSS-minus-baro difference, if at most GEOM_DELTA_MAX_AGE_S old."""
+        if self.gnss_minus_baro is None or now_s - self.gnss_minus_baro[0] > GEOM_DELTA_MAX_AGE_S:
             return None
-        return self.alt_baro_ft + diff_ft
+        return self.gnss_minus_baro[1]
 
     @property
     def rssi_dbfs(self) -> float | None:
@@ -192,6 +210,15 @@ class Aircraft:
             return None
         power = sum(10 ** (r / 10) for r in self.rssi_history) / len(self.rssi_history)
         return 10 * math.log10(power)
+
+
+def aircraft_key(message: Message) -> int:
+    """The tracker's key for a message's aircraft: its address, with NON_ICAO set
+    for a DF18 CF 1 device, whose address isn't an ICAO one."""
+    key = message.icao
+    if message.df == 18 and bits(message.raw, message.nbits, 6, 8) == 1:
+        key |= NON_ICAO
+    return key
 
 
 class Tracker:
@@ -220,10 +247,7 @@ class Tracker:
         Returns the fix it produced, if it was a position message that passed the
         policy. Altitude from ADS-B and from replies is the same barometric encoder's
         reading, so the latest of either is kept."""
-        m = d.message
-        key = m.icao
-        if m.df == 18 and bits(m.raw, m.nbits, 6, 8) == 1:
-            key |= NON_ICAO  # CF 1: ADS-B from a device with a non-ICAO address
+        key = aircraft_key(d.message)
         aircraft = self.aircraft.get(key)
         if aircraft is None:
             aircraft = self.aircraft[key] = Aircraft(key=key, last_seen_s=d.t_s)
@@ -252,16 +276,19 @@ class Tracker:
                     aircraft.gs_kt = payload.gs_kt
                 if payload.track_deg is not None:
                     aircraft.track_deg = payload.track_deg
-            elif payload.alt_baro_ft is not None:
-                aircraft.alt_baro_ft = payload.alt_baro_ft
+            else:
+                if payload.alt_baro_ft is not None:
+                    aircraft.alt_baro_ft, aircraft.alt_baro_t_s = payload.alt_baro_ft, d.t_s
+                if payload.alt_geom_ft is not None:
+                    aircraft.gnss_height = (d.t_s, payload.alt_geom_ft)
             fix = self._position(aircraft, payload, d.t_s)
             if fix is not None and self.on_fix is not None:
                 self.on_fix(aircraft, fix)
             return fix
         elif isinstance(payload, ReplyAltitude | Identity):
-            self._reply(aircraft, payload)
+            self._reply(aircraft, payload, d.t_s)
         elif isinstance(payload, CommB):
-            self._reply(aircraft, payload.reply)
+            self._reply(aircraft, payload.reply, d.t_s)
             register = resolve(payload.mb, self._known(aircraft))
             if register is not None:
                 self._comm_b(aircraft, register, d.t_s)
@@ -278,10 +305,10 @@ class Tracker:
         return None
 
     @staticmethod
-    def _reply(aircraft: Aircraft, reply: ReplyAltitude | Identity) -> None:
+    def _reply(aircraft: Aircraft, reply: ReplyAltitude | Identity, t_s: float) -> None:
         if isinstance(reply, ReplyAltitude):
             if reply.alt_baro_ft is not None:
-                aircraft.alt_baro_ft = reply.alt_baro_ft
+                aircraft.alt_baro_ft, aircraft.alt_baro_t_s = reply.alt_baro_ft, t_s
         else:
             aircraft.squawk = reply.squawk
 

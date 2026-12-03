@@ -3,7 +3,7 @@
 import math
 
 from adsb.bits import put_me_bits
-from adsb.decode.position import BARO_TCS, CPR_SCALE, NL
+from adsb.decode.position import BARO_TCS, CPR_SCALE, GNSS_TCS, NL
 from adsb.encode.altitude import encode_ac12
 
 
@@ -54,14 +54,14 @@ def airborne_position_me(
     tc: int = 11,
     gillham: bool = False,
 ) -> int:
-    """Return the ME field of an airborne position message with barometric altitude,
-    in 25 ft steps, or with gillham=True in Gillham code (100 ft steps).
+    """Return the ME field of an airborne position message: alt_ft is barometric
+    altitude for TC 9-18 and GNSS height for TC 20-22, coded alike, in 25 ft
+    steps, or with gillham=True in Gillham code (100 ft steps).
 
-    T, surveillance status and NIC-B are left 0. TC 20-22 (GNSS height) is not
-    encoded, because we don't decode that height either.
+    T, surveillance status and NIC-B are left 0.
     """
-    if tc not in BARO_TCS:
-        raise ValueError(f"TC {tc} is not a barometric airborne position type (9-18)")
+    if tc not in BARO_TCS and tc not in GNSS_TCS:
+        raise ValueError(f"TC {tc} is not an airborne position type (9-18 or 20-22)")
     lat_cpr, lon_cpr = cpr_encode(lat, lon, odd=odd)
     return (
         put_me_bits(tc, 1, 5)

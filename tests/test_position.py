@@ -86,19 +86,32 @@ def test_decodes_published_position_fields(vec: PositionVector) -> None:
 
 
 @pytest.mark.parametrize("tc", [20, 21, 22])
-def test_gnss_height_types_leave_altitude_undecoded(tc: int) -> None:
+def test_gnss_height_is_read_with_the_altitude_code(tc: int) -> None:
+    # A documented exception to pyModeS (CLAUDE.md, decided 2026-12-03): dump1090-fa
+    # and readsb read TC 20-22's altitude field with the barometric altitude code
+    # (decodeAC12Field); pyModeS and the Riddle read the 12 bits as whole metres,
+    # which can't exceed 4,095 m (13,435 ft), below an airliner's cruising height.
+    field = encode_ac12(38000)
     me = (
         put_me_bits(tc, 1, 5)
-        | put_me_bits(encode_ac12(38000), 9, 20)
+        | put_me_bits(field, 9, 20)
         | put_me_bits(1, 22, 22)
         | put_me_bits(74158, 23, 39)
         | put_me_bits(50194, 40, 56)
     )
     msg = encode_extended_squitter(ICAO, me)
     pos = decode_airborne_position(msg)
-    assert pos == AirbornePosition(tc, None, True, 74158, 50194)
+    assert pos == AirbornePosition(tc, None, True, 74158, 50194, alt_geom_ft=38000)
     d = pyModeS.decode(to_hex(msg, 112))
     assert (d["typecode"], d["cpr_format"], d["cpr_lat"], d["cpr_lon"]) == (tc, 1, 74158, 50194)
+    assert d["altitude"] == int(field * 3.28084) == 10_262  # pyModeS: the field as metres
+
+
+def test_gnss_height_in_gillham_code_is_read_as_dump1090_fa_reads_it() -> None:
+    # decodeAC12Field takes Q = 0 as Gillham code (100 ft steps) here too.
+    field = encode_ac12(12_300, gillham=True)
+    me = put_me_bits(21, 1, 5) | put_me_bits(field, 9, 20)
+    assert decode_airborne_position(encode_extended_squitter(ICAO, me)).alt_geom_ft == 12_300
 
 
 @pytest.mark.parametrize("tc", [0, 4, 8, 19, 23])
@@ -281,7 +294,7 @@ def test_pymodes_local_decode_agrees(
 # --- Encoder input checks -------------------------------------------------
 
 
-@pytest.mark.parametrize("tc", [8, 19, 20, 22])
+@pytest.mark.parametrize("tc", [8, 19, 23])
 def test_position_encoder_rejects_other_type_codes(tc: int) -> None:
     with pytest.raises(ValueError):
         airborne_position_me(52.0, 4.0, 38000, odd=False, tc=tc)
@@ -343,3 +356,9 @@ def test_round_trips_at_every_zone_edge() -> None:
                 if distance_m(lat, lon, *fix) > MAX_ERROR_M:
                     wrong.append(("local", lat, lon, is_odd))
     assert wrong == []
+
+
+@given(lats, lons, grid_alts, st.booleans(), st.integers(20, 22))
+def test_gnss_height_positions_round_trip(lat: float, lon: float, alt: int, odd: bool, tc: int):
+    pos = decode_airborne_position(position_msg(lat, lon, odd=odd, alt_ft=alt, tc=tc))
+    assert pos == AirbornePosition(tc, None, odd, *cpr_encode(lat, lon, odd=odd), alt_geom_ft=alt)

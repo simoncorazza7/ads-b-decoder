@@ -172,3 +172,14 @@ def test_a_surface_position_line() -> None:
                     fix=Fix(52.32056052, 4.73573521, 1.0)))  # fmt: skip
     assert (f[1], f[4]) == ("2", "484175")
     assert f[10:] == ["", "", "17", "93", "52.32056", "4.73574", "", "", "", "", "", "-1"]
+
+
+def test_a_gnss_height_position_gives_no_line() -> None:
+    # dump1090-fa's SBS output has a type for TC 9-18 positions only (MSG,3); for
+    # TC 20-22 it writes nothing (modesSendSBSOutput returns).
+    from adsb.encode.position import airborne_position_me
+
+    msg = encode_extended_squitter(ICAO, airborne_position_me(52.3, 4.8, 38_300, odd=False, tc=20))
+    message = check_message(msg, 112, frozenset({ICAO}))
+    d = Demodulated(1000, 0.0, 1.0, message, -20.0, 10.0)
+    assert sbs_line(d, decode_message(message), None, RECEIVED, LOGGED) is None

@@ -13,6 +13,8 @@ A from-scratch 1090 MHz decoder. Raw RTL-SDR IQ samples go in; a live aircraft t
    - When we disagree with a referee, fix our code.
    - Never edit expected values, loosen tolerances or skip tests to get a pass.
    - If you think a referee or test vector is wrong, stop and explain why instead.
+   - Documented exceptions, each decided with Simon: GNSS height in TC 20–22 follows dump1090-fa
+     and readsb, not pyModeS (see **Altitude** below; decided 2026-12-03).
 4. **Make small, green commits.** Run `pytest` and `ruff check` before every commit. Commit after each passing step, with a message saying what changed and why.
 5. **Explain the tricky parts.** CPR, CRC syndromes, Gillham altitude and the demodulator heuristics each get a docstring that explains the idea and points to the relevant reference section.
 6. **Ask before adding dependencies** beyond the ones listed below.
@@ -202,6 +204,10 @@ If anything here disagrees with the references, the references win. They are:
   and a 100 ft count (C1 C2 C4) that runs down when the 500 ft count is odd; altitude = 500 n500 + 100 n100
   - 1300 ft. `adsb/decode/altitude.py` explains it; all 2,048 Q = 0 fields match pyModeS.
 - All zeros means unavailable.
+- TC 20–22 put GNSS height (above the WGS-84 ellipsoid) in this field. dump1090-fa and readsb read it
+  with this same code; pyModeS and the Riddle read the 12 bits as whole metres, which can't exceed
+  4,095 m (13,435 ft), below a cruising airliner. We follow dump1090-fa and readsb, an exception to
+  pyModeS, decided 2026-12-03; `tests/test_position.py` pins pyModeS's different reading.
 
 **CPR (airborne).** These formulas were checked against pyModeS on 3,000 random positions across all four hemispheres. `mod` means floor modulo (Python `%`), never C's `fmod`; the difference matters for negative coordinates.
 

@@ -15,6 +15,16 @@ ME bits:
     23-39  LAT-CPR
     40-56  LON-CPR
 
+GNSS height (TC 20-22). These carry the height from satellite navigation (above
+the WGS-84 ellipsoid) in place of the barometric altitude. Here the references
+disagree about its encoding. pyModeS, and the Riddle by the same author, read
+the 12 bits as a whole number of metres; dump1090-fa and readsb read them with
+the barometric altitude code (decodeAC12Field: 25 ft steps, or Gillham code
+when Q = 0). This decoder follows dump1090-fa and readsb, an exception to
+pyModeS being the field referee, decided on 2026-12-03 and recorded in
+CLAUDE.md: as metres, 12 bits can't exceed 4,095 m (13,435 ft), well below the
+height an airliner cruises at.
+
 Compact Position Reporting (CPR)
 --------------------------------
 Seventeen bits can't say where on Earth an aircraft is to within a few meters:
@@ -79,6 +89,7 @@ class AirbornePosition:
     cpr_odd: bool
     lat_cpr: int
     lon_cpr: int
+    alt_geom_ft: int | None = None  # TC 20-22's GNSS height, read as dump1090-fa reads it
 
     @property
     def cpr(self) -> tuple[int, int]:
@@ -89,22 +100,21 @@ class AirbornePosition:
 def decode_airborne_position(msg: int) -> AirbornePosition:
     """Decode the fields of a 112-bit DF17/18 airborne position message.
 
-    For TC 20-22 the altitude field holds GNSS height, which pyModeS and
-    dump1090-fa read differently, so it is left undecoded (None).
+    The altitude field is barometric altitude for TC 9-18 and GNSS height for
+    TC 20-22, both read with the altitude code (see GNSS height above).
     """
     tc = me_bits(msg, 1, 5)
-    if tc in BARO_TCS:
-        alt_baro_ft = decode_ac12(me_bits(msg, 9, 20))
-    elif tc in GNSS_TCS:
-        alt_baro_ft = None
-    else:
+    if tc not in BARO_TCS and tc not in GNSS_TCS:
         raise ValueError(f"TC {tc} is not an airborne position message")
+    altitude_ft = decode_ac12(me_bits(msg, 9, 20))
+    gnss = tc in GNSS_TCS
     return AirbornePosition(
         tc=tc,
-        alt_baro_ft=alt_baro_ft,
+        alt_baro_ft=None if gnss else altitude_ft,
         cpr_odd=bool(me_bits(msg, 22, 22)),
         lat_cpr=me_bits(msg, 23, 39),
         lon_cpr=me_bits(msg, 40, 56),
+        alt_geom_ft=altitude_ft if gnss else None,
     )
 
 

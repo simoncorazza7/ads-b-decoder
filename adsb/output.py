@@ -44,7 +44,7 @@ from adsb.bits import me_bits
 from adsb.decode import Payload
 from adsb.decode.commb import CommB, candidates
 from adsb.decode.ident import Identification
-from adsb.decode.position import AirbornePosition
+from adsb.decode.position import GNSS_TCS, AirbornePosition
 from adsb.decode.status import EMERGENCY_NAMES, AircraftStatus, OperationalStatus, TargetState
 from adsb.decode.surface import SurfacePosition
 from adsb.decode.surveillance import Identity, ReplyAltitude
@@ -71,10 +71,12 @@ def _payload(message: Message, payload: Payload | None) -> str:
         return f"ident {payload.callsign} {CATEGORY_SET[payload.tc]}{payload.category}"
     if isinstance(payload, AirbornePosition):
         frame = "odd" if payload.cpr_odd else "even"
-        return (
-            f"position {frame} {_value(payload.alt_baro_ft, 'd')} ft"
-            f" cpr {payload.lat_cpr},{payload.lon_cpr}"
+        altitude = (
+            f"GNSS {_value(payload.alt_geom_ft, 'd')}"
+            if payload.tc in GNSS_TCS
+            else _value(payload.alt_baro_ft, "d")
         )
+        return f"position {frame} {altitude} ft cpr {payload.lat_cpr},{payload.lon_cpr}"
     if isinstance(payload, SurfacePosition):
         frame = "odd" if payload.cpr_odd else "even"
         gs, track = _value(payload.gs_kt, ".1f"), _value(payload.track_deg, ".1f")

@@ -530,3 +530,14 @@ def test_aircraft_json_gives_gnss_altitude_and_rate_in_readsbs_order() -> None:
     keys = list(a)
     assert keys.index("alt_baro") + 1 == keys.index("alt_geom")
     assert keys.index("baro_rate") + 1 == keys.index("geom_rate")
+
+
+def test_describe_a_gnss_height_position() -> None:
+    from adsb.encode.position import airborne_position_me
+
+    msg = encode_extended_squitter(
+        0x40621D, airborne_position_me(52.3, 4.8, 38_300, odd=False, tc=20)
+    )
+    d = demodulated(f"{msg:028X}")
+    line = describe(d, decode_extended_squitter(d.message))
+    assert " DF17 40621D position even GNSS 38300 ft cpr " in line
