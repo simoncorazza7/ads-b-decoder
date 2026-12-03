@@ -68,3 +68,20 @@ def test_page_names_the_country_of_registration() -> None:
     # From data/countries.json, which `run --json` writes, as tar1090 does in the browser.
     text = page()
     assert "data/countries.json" in text and "Registered in" in text
+
+
+def test_the_list_beside_the_map_sorts_by_every_column() -> None:
+    text = page()
+    for key in ("name", "alt", "gs", "dist", "country"):
+        assert f'data-key="{key}"' in text, key
+    assert "aria-sort" in text  # the sorted column says so to screen readers too
+
+
+def test_altitude_colours_are_the_validated_ramp() -> None:
+    # One hue, light to dark, low to high: checked with the dataviz skill's validator as
+    # an ordinal ramp against the map's background (#f2efe9). Change them only by
+    # re-running it. Ground, unknown and emergency sit outside the ramp, with a legend.
+    text = page()
+    colours = re.findall(r'under: [\w,]+, colour: "(#[0-9a-f]{6})"', text)
+    assert colours == ["#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+    assert "legend" in text and "altitude unknown" in text and "on the ground" in text

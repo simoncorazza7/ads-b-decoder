@@ -111,7 +111,7 @@ adsb/
   serve.py        static web server for public/ (`python -m adsb serve`); data/ also at dump1090's paths
   synth.py        synthetic IQ signal: PPM bursts, receiver filter, impairments, noise
   scenario.py     synthetic traffic: aircraft paths, message schedules, ground truth
-public/index.html  the web map (Leaflet); reads public/data/*.json
+public/index.html  the web map (Leaflet) and a sortable aircraft list; reads public/data/*.json
 tests/            vectors.py, golden/, test_*.py
 docs/             plots and investigation notes
 data/             recordings and synthetic files with *.truth.jsonl (all gitignored); data/README.md

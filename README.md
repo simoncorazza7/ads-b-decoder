@@ -34,8 +34,9 @@ samples to the map, explained in the code and checked against the established to
   heading correction.
 - **Tracks aircraft:** an aircraft table with position sanity checks and expiry, and
   the country each is registered in, from ICAO's address blocks.
-- **Shows them:** a terminal table, and a Leaflet web map with rotated icons, trails,
-  range rings and the receiver's coverage outline.
+- **Shows them:** a terminal table, and a Leaflet web map with icons rotated to track
+  and coloured by altitude, trails, range rings, the receiver's coverage outline, and a
+  sortable aircraft list beside the map.
 - **Feeds other software:** dump1090-style `aircraft.json` (for LED flight displays and
   similar), antirez's older `data.json`, SBS-1 on port 30003 (for Virtual Radar Server
   and friends) and Beast binary on port 30005 (for readsb, tar1090 and the like).

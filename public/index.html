@@ -6,54 +6,137 @@
 <title>ADS-B map</title>
 <!--
   The web map (M7). `python -m adsb serve` serves this page; `python -m adsb run
-  --json public/data` writes the two files it reads, in readsb's formats:
+  --json public/data` writes the files it reads, in readsb's formats:
     data/receiver.json  {"refresh": ms, "lat", "lon"}: polling interval, receiver
     data/aircraft.json  {"now", "messages", "aircraft": [{hex, flight, alt_baro,
                         gs, track, baro_rate, lat, lon, seen_pos, seen, ...}]}
     data/countries.json [[start, end, country, code], ...]: ICAO's address blocks,
                         first match wins (adsb/countries.py), read once
   The receiver location only ever comes from data/receiver.json (gitignored).
+
+  Beside the map, a list of every aircraft heard, sortable by any column; picking
+  a row shows the aircraft on the map, and picking a plane picks its row.
+
+  Icons are coloured by altitude band, light to dark blue, low to high: one hue,
+  an ordinal ramp, validated for monotone lightness, visible steps and contrast
+  against the map's background (#f2efe9) with the dataviz skill's validator.
+  Ground and unknown altitude are neutral greys outside the ramp; red is kept for
+  emergencies, which also carry a label. A legend names every band.
 -->
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <style>
-  html, body, #map { height: 100%; margin: 0; }
-  body { font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  #status {
-    position: absolute; top: 10px; right: 10px; z-index: 1000;
-    background: rgba(255, 255, 255, 0.92); color: #222;
-    padding: 6px 10px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  :root {
+    --ink: #111827; --ink-muted: #6b7280; --rule: #e5e7eb; --panel: #ffffff;
+    --header: #f9fafb; --selected: #dbeafe; --critical: #dc3c3d;
   }
+  html, body { height: 100%; margin: 0; }
+  body { font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  #app { display: flex; height: 100%; }
+  #map { flex: 1; height: 100%; }
+  #panel {
+    width: 380px; display: flex; flex-direction: column;
+    background: var(--panel); border-left: 1px solid var(--rule);
+  }
+  #panel header { padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+  #panel h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  #status { color: var(--ink-muted); }
+  #list-wrap { flex: 1; overflow-y: auto; }
+  #list { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #list th, #list td { padding: 4px 8px; text-align: right; white-space: nowrap; }
+  #list th:first-child, #list td:first-child { text-align: left; }
+  #list th {
+    position: sticky; top: 0; z-index: 1; background: var(--header);
+    border-bottom: 1px solid var(--rule); font-weight: 600; color: var(--ink-muted);
+  }
+  #list th button {
+    all: unset; cursor: pointer; padding: 2px 0;
+  }
+  #list th button:focus-visible { outline: 2px solid #2370cd; outline-offset: 2px; }
+  #list th[aria-sort] { color: var(--ink); }
+  #list tbody tr { cursor: pointer; border-bottom: 1px solid var(--rule); }
+  #list tbody tr:hover { background: var(--header); }
+  #list tbody tr:focus-visible { outline: 2px solid #2370cd; outline-offset: -2px; }
+  #list tbody tr.selected { background: var(--selected); }
+  #list tbody tr.no-position { color: var(--ink-muted); cursor: default; }
+  #list tbody tr.emergency td:first-child { color: var(--critical); font-weight: 600; }
   .plane svg { position: absolute; left: 0; top: 0; width: 24px; height: 24px; }
-  .plane path { fill: #1d4ed8; stroke: #fff; stroke-width: 1; }
-  .plane.stale path { fill: #9ca3af; }
+  .plane path { fill: var(--fill, #2370cd); stroke: #fff; stroke-width: 1; }
+  .plane.stale { opacity: 0.45; }
+  .plane.selected svg { filter: drop-shadow(0 0 2px #111) drop-shadow(0 0 1px #111); }
   .plane .label {
     position: absolute; left: 24px; top: -2px; white-space: pre;
-    font-size: 11px; line-height: 1.2; color: #111;
+    font-size: 11px; line-height: 1.2; color: var(--ink);
     text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
   }
-  .plane.emergency path { fill: #dc2626; }
+  .plane.emergency path { fill: var(--critical); }
   .plane.emergency .label { color: #b91c1c; font-weight: 600; }
   .ring-label {
     font-size: 11px; color: #555; white-space: nowrap;
     text-shadow: 0 0 2px #fff, 0 0 2px #fff;
   }
+  .legend {
+    background: rgba(255, 255, 255, 0.92); padding: 6px 8px; border-radius: 4px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); color: var(--ink);
+  }
+  .legend div { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+  .legend .swatch { width: 12px; height: 12px; border-radius: 2px; }
+  .legend .title { font-weight: 600; cursor: pointer; }
   .details td { padding: 0 6px 0 0; }
-  .details td:first-child { color: #666; }
+  .details td:first-child { color: var(--ink-muted); }
+  @media (max-width: 700px) {
+    #app { flex-direction: column; }
+    #map { flex: none; height: 58%; }
+    #panel { width: auto; flex: 1; min-height: 0; border-left: none; border-top: 1px solid var(--rule); }
+    #list th, #list td { padding: 4px 5px; }
+  }
 </style>
 </head>
 <body>
-<div id="map"></div>
-<div id="status">Waiting for data/aircraft.json …</div>
+<div id="app">
+  <div id="map"></div>
+  <aside id="panel" aria-label="Aircraft">
+    <header>
+      <h1>Aircraft <span id="count"></span></h1>
+      <div id="status">Waiting for data/aircraft.json …</div>
+    </header>
+    <div id="list-wrap">
+      <table id="list">
+        <thead>
+          <tr>
+            <th data-key="name"><button type="button" title="Callsign, or address">Flight</button></th>
+            <th data-key="alt"><button type="button" title="Barometric altitude, feet">Alt ft</button></th>
+            <th data-key="gs"><button type="button" title="Ground speed, knots">GS kt</button></th>
+            <th data-key="dist"><button type="button" title="Distance from the receiver, nautical miles">Dist NM</button></th>
+            <th data-key="country"><button type="button" title="Country of registration">Ctry</button></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </aside>
+</div>
 <script>
 "use strict";
 
 const RING_NM = [50, 100, 150];
 const METRES_PER_NM = 1852;
 const TRAIL_S = 60;    // keep this much of each aircraft's track
-const STALE_S = 15;    // grey out a position older than this
+const STALE_S = 15;    // fade a position older than this
+
+// Altitude bands, low to high: below `under` feet, coloured with one step of the
+// validated blue ramp (see the comment at the top).
+const ALTITUDE_BANDS = [
+  { under: 5000, colour: "#6aabf1", label: "below 5,000 ft" },
+  { under: 15000, colour: "#338ced", label: "5,000–15,000 ft" },
+  { under: 25000, colour: "#2370cd", label: "15,000–25,000 ft" },
+  { under: 35000, colour: "#1757ac", label: "25,000–35,000 ft" },
+  { under: Infinity, colour: "#0e3d7e", label: "35,000 ft and above" },
+];
+const GROUND_COLOUR = "#57534e";
+const UNKNOWN_COLOUR = "#a8a29e";
 
 // An airliner seen from above, nose up (north); rotated to the track.
 const PLANE_SVG =
@@ -70,9 +153,13 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 const state = {
   refreshMs: 1000,
   receiverLoaded: false,
+  receiver: null,       // L.latLng of the receiver, if known: distances are measured from it
   viewSet: false,       // the map has been centred once; after that the user moves it
   lastNow: null,
-  planes: new Map(),    // hex -> {marker, trail, points, data}
+  planes: new Map(),    // hex -> {marker, trail, points, data}, for aircraft with a position
+  aircraft: [],         // the latest aircraft.json's list, positioned or not
+  selected: null,       // hex of the aircraft picked in the list or on the map
+  sort: { key: "dist", dir: 1 },
   countries: null,      // data/countries.json once loaded: [[start, end, country, code], ...]
   ticks: 0,
   // The receiver's coverage from data/range.json: the farthest position heard in each
@@ -89,12 +176,16 @@ async function fetchJson(path) {
   return response.json();
 }
 
-// The country an address belongs to: the first block that holds it, as tar1090's
+// The address block an address belongs to: the first that holds it, as tar1090's
 // findICAORange (adsb/countries.py). None for a non-ICAO address ("~" before it).
-function countryOf(hex) {
+function blockOf(hex) {
   if (!state.countries || hex.startsWith("~")) return null;
   const address = parseInt(hex, 16);
-  const block = state.countries.find(([start, end]) => start <= address && address <= end);
+  return state.countries.find(([start, end]) => start <= address && address <= end) || null;
+}
+
+function countryOf(hex) {
+  const block = blockOf(hex);
   return block ? block[2] : null;
 }
 
@@ -122,6 +213,7 @@ async function loadReceiver() {
   if (Number.isFinite(receiver.refresh) && receiver.refresh > 0) state.refreshMs = receiver.refresh;
   if (Number.isFinite(receiver.lat) && Number.isFinite(receiver.lon)) {
     const here = L.latLng(receiver.lat, receiver.lon);
+    state.receiver = here;
     L.circleMarker(here, { radius: 5, color: "#b91c1c", fillColor: "#dc2626", fillOpacity: 1 })
       .bindTooltip("Receiver").addTo(map);
     for (const nm of RING_NM) {
@@ -147,10 +239,20 @@ function inEmergency(a) {
   return Boolean(a.emergency) && a.emergency !== "none";
 }
 
+function hasPosition(a) {
+  return Number.isFinite(a.lat) && Number.isFinite(a.lon);
+}
+
 function altitudeText(a) {
   // A number of feet, or readsb's "ground" for an aircraft on the ground.
   if (a.alt_baro === "ground") return "on the ground";
   return Number.isFinite(a.alt_baro) ? `${a.alt_baro} ft` : null;
+}
+
+function altitudeColour(a) {
+  if (a.alt_baro === "ground") return GROUND_COLOUR;
+  if (!Number.isFinite(a.alt_baro)) return UNKNOWN_COLOUR;
+  return ALTITUDE_BANDS.find((band) => a.alt_baro < band.under).colour;
 }
 
 function labelText(a) {
@@ -217,6 +319,11 @@ function addPlane(a) {
     icon: L.divIcon({ className: "plane", html: PLANE_SVG, iconSize: [24, 24], iconAnchor: [12, 12] }),
     keyboard: false,
   }).bindPopup(() => detailsTable(plane.data)).addTo(map);
+  // Picking a plane on the map picks its row in the list, and closing its popup lets go.
+  plane.marker.on("click", () => select(a.hex, { pan: false }));
+  plane.marker.on("popupclose", () => {
+    if (state.selected === a.hex) select(null);
+  });
   plane.trail = L.polyline([], { color: "#2563eb", weight: 2, opacity: 0.55, interactive: false }).addTo(map);
   return plane;
 }
@@ -225,10 +332,12 @@ function updatePlane(plane, a, now) {
   plane.data = a;
   plane.marker.setLatLng([a.lat, a.lon]);
   const element = plane.marker.getElement();
+  element.style.setProperty("--fill", altitudeColour(a));
   element.querySelector("svg").style.transform = `rotate(${Number.isFinite(a.track) ? a.track : 0}deg)`;
   element.querySelector(".label").textContent = labelText(a);
   element.classList.toggle("stale", a.seen_pos > STALE_S);
   element.classList.toggle("emergency", inEmergency(a));
+  element.classList.toggle("selected", a.hex === state.selected);
   if (plane.marker.isPopupOpen()) plane.marker.setPopupContent(detailsTable(a));
 
   // The trail: a point whenever the position changes, kept for TRAIL_S of file time.
@@ -244,15 +353,151 @@ function removePlane(plane) {
   plane.trail.remove();
 }
 
+// --- The list beside the map --------------------------------------------------------
+
+// What each column shows and sorts by. Sort values that are null go last either way.
+const COLUMNS = {
+  name: { first: 1, value: (a) => ((a.flight || "").trim() || a.hex).toUpperCase() },
+  alt: { first: -1, value: (a) => (a.alt_baro === "ground" ? 0 : Number.isFinite(a.alt_baro) ? a.alt_baro : null) },
+  gs: { first: -1, value: (a) => (Number.isFinite(a.gs) ? a.gs : null) },
+  dist: { first: 1, value: (a) => distanceNm(a) },
+  country: { first: 1, value: (a) => countryOf(a.hex) },
+};
+
+function distanceNm(a) {
+  if (!state.receiver || !hasPosition(a)) return null;
+  return state.receiver.distanceTo(L.latLng(a.lat, a.lon)) / METRES_PER_NM;
+}
+
+function compareBy(key, dir) {
+  const value = COLUMNS[key].value;
+  return (p, q) => {
+    const x = value(p);
+    const y = value(q);
+    if (x === null || y === null) {
+      if (x !== y) return x === null ? 1 : -1;  // unknowns last, whichever the direction
+    } else if (x !== y) {
+      return (x < y ? -1 : 1) * dir;
+    }
+    return COLUMNS.name.value(p) < COLUMNS.name.value(q) ? -1 : 1;  // then by name, for stability
+  };
+}
+
+function renderList() {
+  const rows = [...state.aircraft].sort(compareBy(state.sort.key, state.sort.dir));
+  const body = document.querySelector("#list tbody");
+  body.replaceChildren(...rows.map(listRow));
+  document.getElementById("count").textContent = `(${rows.length})`;
+  for (const th of document.querySelectorAll("#list th")) {
+    if (th.dataset.key === state.sort.key) {
+      th.setAttribute("aria-sort", state.sort.dir > 0 ? "ascending" : "descending");
+    } else {
+      th.removeAttribute("aria-sort");
+    }
+    const button = th.querySelector("button");
+    const arrow = th.dataset.key === state.sort.key ? (state.sort.dir > 0 ? " ▲" : " ▼") : "";
+    button.textContent = button.dataset.label + arrow;
+  }
+}
+
+function listRow(a) {
+  const row = document.createElement("tr");
+  row.dataset.hex = a.hex;
+  row.classList.toggle("selected", a.hex === state.selected);
+  row.classList.toggle("no-position", !hasPosition(a));
+  row.classList.toggle("emergency", inEmergency(a));
+  const block = blockOf(a.hex);
+  const distance = distanceNm(a);
+  const cells = [
+    COLUMNS.name.value(a),
+    a.alt_baro === "ground" ? "ground" : Number.isFinite(a.alt_baro) ? a.alt_baro.toLocaleString("en") : "",
+    Number.isFinite(a.gs) ? Math.round(a.gs).toString() : "",
+    distance === null ? "" : distance.toFixed(distance < 10 ? 1 : 0),
+    block && block[3] ? block[3].toUpperCase() : "",
+  ];
+  for (const text of cells) row.insertCell().textContent = text;
+  if (block) row.cells[4].title = block[2];
+  if (hasPosition(a)) {
+    row.tabIndex = 0;
+    row.addEventListener("click", () => select(a.hex, { pan: true }));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        select(a.hex, { pan: true });
+      }
+    });
+  }
+  return row;
+}
+
+function select(hex, { pan = false } = {}) {
+  state.selected = hex;
+  const plane = hex ? state.planes.get(hex) : null;
+  if (plane) {
+    if (pan) map.panTo(plane.marker.getLatLng());
+    if (!plane.marker.isPopupOpen()) plane.marker.openPopup();
+  }
+  for (const [key, p] of state.planes) {
+    p.marker.getElement()?.classList.toggle("selected", key === hex);
+  }
+  for (const row of document.querySelectorAll("#list tbody tr")) {
+    row.classList.toggle("selected", row.dataset.hex === hex);
+  }
+}
+
+for (const th of document.querySelectorAll("#list th")) {
+  const button = th.querySelector("button");
+  button.dataset.label = button.textContent;
+  button.addEventListener("click", () => {
+    const key = th.dataset.key;
+    state.sort = state.sort.key === key
+      ? { key, dir: -state.sort.dir }
+      : { key, dir: COLUMNS[key].first };
+    renderList();
+  });
+}
+
+// --- The legend ---------------------------------------------------------------------
+
+const legend = L.control({ position: "bottomleft" });
+legend.onAdd = () => {
+  const box = L.DomUtil.create("details", "legend");
+  box.open = !window.matchMedia("(max-width: 700px)").matches;
+  const entries = [
+    ...ALTITUDE_BANDS.map((band) => [band.colour, band.label]),
+    [GROUND_COLOUR, "on the ground"],
+    [UNKNOWN_COLOUR, "altitude unknown"],
+    ["#dc3c3d", "emergency (labelled)"],
+  ];
+  const title = document.createElement("summary");
+  title.className = "title";
+  title.textContent = "Altitude";
+  box.append(title);
+  for (const [colour, text] of entries) {
+    const line = document.createElement("div");
+    const swatch = document.createElement("span");
+    swatch.className = "swatch";
+    swatch.style.background = colour;
+    line.append(swatch, text);
+    box.append(line);
+  }
+  return box;
+};
+legend.addTo(map);
+
+// --- Each poll ----------------------------------------------------------------------
+
 function update(data) {
   if (state.lastNow !== null && data.now < state.lastNow - 1) {
     // File time went backwards: a new replay. Start the picture afresh.
     for (const plane of state.planes.values()) removePlane(plane);
     state.planes.clear();
+    state.selected = null;
   }
   state.lastNow = data.now;
+  state.aircraft = data.aircraft;
 
-  const placed = data.aircraft.filter((a) => Number.isFinite(a.lat) && Number.isFinite(a.lon));
+  const placed = data.aircraft.filter(hasPosition);
   const current = new Set();
   for (const a of placed) {
     current.add(a.hex);
@@ -269,6 +514,8 @@ function update(data) {
       state.planes.delete(hex);
     }
   }
+  if (state.selected && !data.aircraft.some((a) => a.hex === state.selected)) state.selected = null;
+  renderList();
 
   if (!state.viewSet && placed.length > 0) {  // no receiver location: frame the traffic
     map.fitBounds(L.latLngBounds(placed.map((a) => [a.lat, a.lon])).pad(0.2));
