@@ -79,7 +79,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from adsb.io import SAMPLE_RATE_HZ, Chunk
-from adsb.message import KnownAddresses, Message, check_message, message_length
+from adsb.message import (
+    ADDRESS_PARITY_DFS,
+    KnownAddresses,
+    Message,
+    check_message,
+    message_length,
+)
 
 PREAMBLE_SAMPLES = 16
 PREAMBLE_PULSES = (0, 2, 7, 9)
@@ -96,6 +102,36 @@ class Demodulated:
     message: Message
     rssi_dbfs: float
     confidence: float  # mean |a - b| over the message's bits, in counts
+
+
+@dataclass
+class PreambleCounts:
+    """How the scan fared, for stats.json (stats.py) as dump1090-fa counts it:
+
+    - preambles: positions where the scan stopped because a preamble passed
+      (dump1090-fa's "modes"). A message's best-of-three neighbours, and the
+      positions inside a message, aren't counted again.
+    - unknown_icao: preambles that gave no message, whose plain slicing read as
+      an address/parity reply (DF 0, 4, 5, 16, 20, 21, or 24 and up, which
+      dump1090-fa treats as one), so we could only have accepted it from an
+      address we already knew.
+    - bad: the other preambles that gave no message.
+
+    So preambles = messages + unknown_icao + bad. dump1090-fa classifies a
+    failure by the best of its tries; here it is the plain slicing's DF.
+    """
+
+    preambles: int = 0
+    bad: int = 0
+    unknown_icao: int = 0
+
+    def failed(self, df: int) -> None:
+        """A preamble that gave no message; df is what its plain slicing read."""
+        self.preambles += 1
+        if df in ADDRESS_PARITY_DFS or df >= 24:
+            self.unknown_icao += 1
+        else:
+            self.bad += 1
 
 
 @dataclass(frozen=True)
@@ -490,7 +526,7 @@ def _quality(d: Demodulated) -> tuple[bool, float]:
 
 
 def _demodulate_chunk(
-    chunk: Chunk, known: KnownAddresses, resume: int
+    chunk: Chunk, known: KnownAddresses, resume: int, counts: PreambleCounts | None = None
 ) -> tuple[list[Demodulated], int]:
     """Messages whose preambles this chunk owns, and the stream index to resume from.
 
@@ -507,13 +543,26 @@ def _demodulate_chunk(
         j, half = divmod(position, 2)
         return _try_message(streams, chunk.samples, j, half, min_level, known, chunk.start)
 
+    def count_failure(position: int) -> None:
+        """If a preamble passed at this position (the test _try_message starts
+        with), count it as failed (PreambleCounts)."""
+        j, half = divmod(position, 2)
+        m = streams[half]
+        if j + PREAMBLE_SAMPLES + 2 * 56 <= len(m) and _is_preamble(m, j, min_level):
+            assert counts is not None
+            counts.failed(_slice(m, j, 5)[0])
+
     found = []
     position = 2 * max(chunk.first_owned, resume - chunk.start)
     while position < 2 * chunk.end_owned:
         first = attempt(position)
         if first is None:
+            if counts is not None:
+                count_failure(position)
             position += 1
             continue
+        if counts is not None:
+            counts.preambles += 1
         candidates = [first, attempt(position + 1), attempt(position + 2)]
         best = max((c for c in candidates if c is not None), key=_quality)
         found.append(best)
@@ -524,18 +573,23 @@ def _demodulate_chunk(
 
 
 def demodulate_chunks(
-    chunks: Iterable[Chunk], known: KnownAddresses | None = None, *, progress: bool = False
+    chunks: Iterable[Chunk],
+    known: KnownAddresses | None = None,
+    *,
+    progress: bool = False,
+    counts: PreambleCounts | None = None,
 ) -> Iterator[Demodulated | Progress]:
     """Demodulate a stream of chunks in order, sharing one set of known addresses.
 
     With progress=True, a Progress mark follows each chunk's messages. A chunk
     owns the preamble starts up to its end_owned, and the next chunk carries on
-    from there, so the mark is at that point's time.
+    from there, so the mark is at that point's time. `counts`, if given, counts
+    the preambles (PreambleCounts) as each chunk is scanned.
     """
     known = KnownAddresses() if known is None else known
     resume = 0
     for chunk in chunks:
-        found, resume = _demodulate_chunk(chunk, known, resume)
+        found, resume = _demodulate_chunk(chunk, known, resume, counts)
         yield from found
         if found:
             known.prune(found[-1].t_s)

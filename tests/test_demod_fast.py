@@ -3,7 +3,8 @@
 "Identical" (agreed for M6): the same messages in the same order, with equal
 sample, phase, time and Message (raw bits, length, DF, address, corrected bit,
 confirms_address). RSSI and confidence are float sums that may round in a
-different order, so they agree to 1e-9.
+different order, so they agree to 1e-9. The preamble counts stats.json reports
+(demod.PreambleCounts) must be equal too.
 """
 
 import math
@@ -29,10 +30,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def assert_identical(samples: np.ndarray, chunk_samples: int = 1 << 20) -> int:
-    ref = list(demod.demodulate_chunks(chunked([samples], chunk_samples), KnownAddresses()))
-    fast = list(demod_fast.demodulate_chunks(chunked([samples], chunk_samples), KnownAddresses()))
+    ref_counts, fast_counts = demod.PreambleCounts(), demod.PreambleCounts()
+    ref = list(
+        demod.demodulate_chunks(
+            chunked([samples], chunk_samples), KnownAddresses(), counts=ref_counts
+        )
+    )
+    fast = list(
+        demod_fast.demodulate_chunks(
+            chunked([samples], chunk_samples), KnownAddresses(), counts=fast_counts
+        )
+    )
     assert_same_results(ref, fast)
+    assert_same_counts(ref_counts, fast_counts, len(ref))
     return len(ref)
+
+
+def assert_same_counts(
+    ref: demod.PreambleCounts, fast: demod.PreambleCounts, messages: int
+) -> None:
+    assert fast == ref
+    # Every preamble the scan stops at gives a message or a failure of one kind.
+    assert ref.preambles == messages + ref.bad + ref.unknown_icao
 
 
 def assert_same_results(ref: list[demod.Demodulated], fast: list[demod.Demodulated]) -> None:
@@ -296,10 +315,15 @@ def recording(name: str) -> Path:
 
 def test_modes1_bin() -> None:
     path = recording("modes1.bin")
-    ref = list(demod.demodulate_chunks(read_chunks(path), KnownAddresses()))
-    fast = list(demod_fast.demodulate_chunks(read_chunks(path), KnownAddresses()))
+    ref_counts, fast_counts = demod.PreambleCounts(), demod.PreambleCounts()
+    ref = list(demod.demodulate_chunks(read_chunks(path), KnownAddresses(), counts=ref_counts))
+    fast = list(
+        demod_fast.demodulate_chunks(read_chunks(path), KnownAddresses(), counts=fast_counts)
+    )
     assert len(ref) == 335
     assert_same_results(ref, fast)
+    assert_same_counts(ref_counts, fast_counts, len(ref))
+    assert ref_counts.bad > 0 and ref_counts.unknown_icao > 0
 
 
 def test_a_stretch_of_the_benchmark_recording() -> None:

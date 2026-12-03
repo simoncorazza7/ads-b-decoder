@@ -43,6 +43,7 @@ from adsb.demod import (
     PREAMBLE_MIN_SNR,
     PREAMBLE_SAMPLES,
     Demodulated,
+    PreambleCounts,
     Progress,
     _accept,
     _coarse_weights,
@@ -359,7 +360,11 @@ def _try_message(
 
 
 def _demodulate_chunk(
-    chunk: Chunk, known: KnownAddresses, resume: int, pool: Executor | None
+    chunk: Chunk,
+    known: KnownAddresses,
+    resume: int,
+    pool: Executor | None,
+    counts: PreambleCounts | None = None,
 ) -> tuple[list[Demodulated], int]:
     """As demod._demodulate_chunk, visiting only positions where a preamble passes."""
     original = magnitude(chunk.samples)
@@ -391,8 +396,13 @@ def _demodulate_chunk(
         p = candidates[index]
         first_try = attempt(p)
         if first_try is None:
+            if counts is not None:  # every candidate passed the preamble test
+                j, half = divmod(p, 2)
+                counts.failed(_slice(streams[half], j, 5)[0])
             index += 1
             continue
+        if counts is not None:
+            counts.preambles += 1
         tried = [first_try, attempt(p + 1), attempt(p + 2)]
         best = max((c for c in tried if c is not None), key=_quality)
         found.append(best)
@@ -411,9 +421,10 @@ def demodulate_chunks(
     threads: int | None = None,
     *,
     progress: bool = False,
+    counts: PreambleCounts | None = None,
 ) -> Iterator[Demodulated | Progress]:
     """Demodulate a stream of chunks in order, exactly as demod.demodulate_chunks does,
-    Progress marks included (progress=True).
+    Progress marks (progress=True) and preamble counts (counts) included.
 
     `threads` is how many threads compute the retries (default: one per CPU).
     """
@@ -423,7 +434,7 @@ def demodulate_chunks(
     with ThreadPoolExecutor(threads) if parallel else nullcontext() as pool:
         resume = 0
         for chunk in chunks:
-            found, resume = _demodulate_chunk(chunk, known, resume, pool)
+            found, resume = _demodulate_chunk(chunk, known, resume, pool, counts)
             yield from found
             if found:
                 known.prune(found[-1].t_s)

@@ -60,10 +60,26 @@ Accuracy and integrity (decode/integrity.py) are kept as readsb keeps them:
 
 An aircraft is forgotten after expiry_s (60 s) without any message. Times are
 message times: sample index / 2 MS/s for files, so a replay is deterministic.
+
+What happens to each position frame and track is counted in `stats`, for
+stats.json (stats.py), with dump1090-fa's meanings (its track.c updatePosition):
+
+- cpr_airborne or cpr_surface: every position frame.
+- cpr_global_ok, _bad or _skipped: a frame that paired. Bad means the fix was
+  refused (cpr_global_range or cpr_global_speed says why), and then no local
+  decode is tried; skipped means the pair gave no position (zones straddled, or
+  a surface pair with nothing to choose among its answers), and then it is.
+- cpr_local_ok (and cpr_local_aircraft_relative or _receiver_relative, for the
+  reference) or cpr_local_skipped: a frame decoded alone, or that could not be.
+  A refused local fix counts as skipped too, and as cpr_local_range or _speed.
+- tracks_all when an aircraft is first heard; when it expires, tracks_single_message
+  if it sent one message, and tracks_unreliable unless it became reliable: two
+  clean DF17s, three clean DF11s or five messages of any kind (dump1090-fa's
+  rule; "clean" is Message.confirms_address).
 """
 
 import math
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -203,6 +219,13 @@ class Aircraft:
     on_ground: bool | None = None  # from the latest position or velocity message
     position: Fix | None = None
     rejections: int = 0
+    reliable_df11: int = 0  # clean DF11s and DF17s heard, for track reliability
+    reliable_df17: int = 0
+
+    @property
+    def reliable(self) -> bool:
+        """dump1090-fa's test of a real track (see the module docstring)."""
+        return self.reliable_df17 >= 2 or self.reliable_df11 >= 3 or self.messages >= 5
 
     def alt_geom_ft(self, now_s: float) -> int | None:
         """Geometric (GNSS) altitude, as readsb keeps it: a GNSS height from a TC
@@ -277,6 +300,7 @@ class Tracker:
         self.expiry_s = expiry_s
         self.aircraft: dict[int, Aircraft] = {}
         self.messages = 0  # every message accepted, for aircraft.json's top level
+        self.stats: Counter[str] = Counter()  # CPR outcomes and tracks, for stats.json
 
     def update(self, d: Demodulated, payload: Payload | None) -> Fix | None:
         """Take one accepted message (and what it carries, if decoded: decode_message).
@@ -287,7 +311,13 @@ class Tracker:
         aircraft = self.aircraft.get(key)
         if aircraft is None:
             aircraft = self.aircraft[key] = Aircraft(key=key, last_seen_s=d.t_s)
+            self.stats["tracks_all"] += 1
         aircraft.messages += 1
+        if d.message.confirms_address:
+            if d.message.df == 11:
+                aircraft.reliable_df11 += 1
+            elif d.message.df == 17:
+                aircraft.reliable_df17 += 1
         aircraft.last_seen_s = d.t_s
         aircraft.rssi_history.append(d.rssi_dbfs)
         self.messages += 1
@@ -487,9 +517,14 @@ class Tracker:
 
     def expire(self, now_s: float) -> None:
         """Forget aircraft silent for more than expiry_s."""
-        self.aircraft = {
-            k: a for k, a in self.aircraft.items() if now_s - a.last_seen_s <= self.expiry_s
-        }
+        kept = {}
+        for key, aircraft in self.aircraft.items():
+            if now_s - aircraft.last_seen_s <= self.expiry_s:
+                kept[key] = aircraft
+                continue
+            self.stats["tracks_single_message"] += aircraft.messages == 1
+            self.stats["tracks_unreliable"] += not aircraft.reliable
+        self.aircraft = kept
 
     @staticmethod
     def _vertical(aircraft: Aircraft, v: GroundVelocity | AirVelocity, t_s: float) -> None:
@@ -507,6 +542,7 @@ class Tracker:
         self, aircraft: Aircraft, pos: AirbornePosition | SurfacePosition, t_s: float
     ) -> Fix | None:
         surface = isinstance(pos, SurfacePosition)
+        self.stats["cpr_surface" if surface else "cpr_airborne"] += 1
         nic_b = 0 if surface else pos.nic_b  # surface positions have no NIC-B
         nic, rc = nic_rc(pos.tc, aircraft.version or 0, aircraft.nic_a, nic_b, aircraft.nic_c)
         frame = CprFrame(pos.lat_cpr, pos.lon_cpr, t_s, nic, rc)
@@ -533,6 +569,9 @@ class Tracker:
                     ref_lon=reference[1],
                 )
             from_pair = candidate is not None
+            if not from_pair:
+                self.stats["cpr_global_skipped"] += 1
+        against_last = False
         if candidate is None and last is not None:
             if surface:
                 fresh = t_s - last.t_s <= LOCAL_REF_MAX_AGE_S
@@ -554,18 +593,30 @@ class Tracker:
                     surface=surface,
                 )
         if candidate is None:
+            self.stats["cpr_local_skipped"] += 1
             return None
 
+        # A local decode needs a last fix, so with none this is a pair's: a first fix.
         fix = Fix(candidate[0], candidate[1], t_s)
-        if last is None:
-            if not (from_pair and self._in_range(fix)):
-                return None
-        elif not (self._in_range(fix) and self._reachable(last, fix)):
-            aircraft.rejections += 1
-            if aircraft.rejections >= MAX_REJECTIONS:
-                aircraft.position, aircraft.rejections = None, 0
+        kind = "global" if from_pair else "local"
+        refused = None
+        if not self._in_range(fix):
+            refused = "range"
+        elif last is not None and not self._reachable(last, fix):
+            refused = "speed"
+        if refused is not None:
+            self.stats[f"cpr_{kind}_{refused}"] += 1
+            self.stats["cpr_global_bad" if from_pair else "cpr_local_skipped"] += 1
+            if last is not None:
+                aircraft.rejections += 1
+                if aircraft.rejections >= MAX_REJECTIONS:
+                    aircraft.position, aircraft.rejections = None, 0
             return None
 
+        self.stats[f"cpr_{kind}_ok"] += 1
+        if not from_pair:
+            relative = "aircraft" if against_last else "receiver"
+            self.stats[f"cpr_local_{relative}_relative"] += 1
         aircraft.position, aircraft.rejections = fix, 0
         aircraft.pos_nic, aircraft.pos_rc = integrity
         return fix

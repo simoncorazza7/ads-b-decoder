@@ -104,6 +104,7 @@ adsb/
   coverage.py     range outline: the farthest position heard in each 5-degree sector
   countries.py    the country an ICAO address belongs to; blocks in adsb/data/icao_ranges.csv
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
+  stats.py        stats.json as dump1090-fa writes it: samples, preambles, signal, CPR outcomes, tracks, CPU
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry
   output.py       AVR lines, aircraft.json, receiver.json and antirez's data.json writers, real-time pacing
   sbs.py          SBS-1 (BaseStation) lines, as dump1090-fa writes them

@@ -93,6 +93,12 @@ class Receiver:
         self._pending = b""
         self._ended = False
 
+    @property
+    def gain_db(self) -> float | None:
+        """The tuner's gain in dB, as the dongle reports it (None if it doesn't)."""
+        gain = getattr(self._sdr, "gain", None)
+        return float(gain) if isinstance(gain, int | float) else None
+
     def start(self) -> None:
         self._thread.start()
 

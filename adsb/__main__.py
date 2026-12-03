@@ -54,6 +54,7 @@ from adsb.output import (
 from adsb.sbs import sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
+from adsb.stats import CpuMeter, ReceiverStats, SampleMeter
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 from adsb.tracker import METERS_PER_NM, Declination, Fix, Tracker, great_circle_m, replay
 
@@ -138,6 +139,7 @@ class _Input:
     chunks: Iterator[Chunk]
     live: bool  # arriving as they are received (stdin or the dongle): wall-clock time
     dropped_blocks: Callable[[], int] | None = None  # the dongle's, when read directly
+    gain_db: float | None = None  # the dongle's gain, when set to a number of dB
 
     def close(self) -> None:
         """Stop reading (for the dongle: cancel its reads and close it)."""
@@ -154,7 +156,12 @@ def _input(args: argparse.Namespace, command: str) -> _Input | None:
         receiver = _open_receiver(args, command)
         if receiver is None:
             return None
-        return _Input(receiver.chunks(), live=True, dropped_blocks=lambda: receiver.dropped_blocks)
+        return _Input(
+            receiver.chunks(),
+            live=True,
+            dropped_blocks=lambda: receiver.dropped_blocks,
+            gain_db=None if args.gain == "auto" else receiver.gain_db,
+        )
     if not args.ifile.is_file():
         print(f"adsb {command}: no such file: {args.ifile}", file=sys.stderr)
         return None
@@ -300,10 +307,32 @@ def _run(args: argparse.Namespace) -> int:
             fix.lat_deg, fix.lon_deg, a.alt_baro_ft, epoch_s() + fix.t_s
         )
 
+    # Receiver statistics (stats.py): what the input, the demodulator and the
+    # tracker count, gathered at each snapshot into stats.json's periods.
+    samples, cpu, preambles = SampleMeter(), CpuMeter(), demod.PreambleCounts()
+
+    def totals() -> Counter[str]:
+        dropped = source.dropped_blocks() if source.dropped_blocks else 0
+        return (
+            tracker.stats
+            + samples.totals()
+            + cpu.totals()
+            + Counter(
+                preambles=preambles.preambles,
+                bad=preambles.bad,
+                unknown_icao=preambles.unknown_icao,
+                samples_dropped=dropped * rtlsdr.BLOCK_BYTES // 2,
+            )
+        )
+
+    stats = ReceiverStats(totals, gain_db=source.gain_db) if args.json else None
+
     # SBS-1 lines (sbs.py) are stamped as received at the wall-clock time live, or
     # for a file at the run's start plus the message's time in the file. Beast frames
     # (beast.py) carry the sample counter instead.
     def on_message(d: demod.Demodulated, payload: Payload | None, fix: Fix | None) -> None:
+        if stats is not None:
+            stats.message(d)
         live = wall is not None  # live, each line or frame as it comes
         if sbs.wanted:
             received_s = (epoch_s() if wall else started_s) + d.t_s
@@ -323,6 +352,9 @@ def _run(args: argparse.Namespace) -> int:
         if args.json:
             write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
             write_text_atomic(args.json / "data.json", legacy_data_json(tracker))  # antirez's
+        if stats is not None:
+            stats.update(now_s)
+            write_json_atomic(args.json / "stats.json", stats.to_json(epoch_s()))
         if outline is not None:
             write_json_atomic(args.json / "range.json", outline.to_json())
         if args.interactive:
@@ -334,15 +366,16 @@ def _run(args: argparse.Namespace) -> int:
 
     end_s = args.ifile.stat().st_size / 2 / SAMPLE_RATE_HZ if args.ifile else None
     chunks = wall.watch(source.chunks) if wall else source.chunks
-    events = _demodulator(args, "run")(chunks, KnownAddresses(), progress=True)
+    chunks = samples.watch(cpu.reading(chunks))
+    events = _demodulator(args, "run")(chunks, KnownAddresses(), progress=True, counts=preambles)
     try:
         replay(
-            events,
+            cpu.demodulating(events),
             tracker,
             interval_s=interval_s,
             end_s=end_s,
             on_snapshot=on_snapshot,
-            on_message=on_message if sbs.wanted or beast.wanted else None,
+            on_message=on_message if sbs.wanted or beast.wanted or stats else None,
         )
     except KeyboardInterrupt:
         pass  # Ctrl+C ends a live run; the last snapshot is at most a second old
