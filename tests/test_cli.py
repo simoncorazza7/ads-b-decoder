@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -13,8 +14,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import adsb
 from adsb import rtlsdr
-from adsb.__main__ import main
+from adsb.__main__ import console, main
 from adsb.encode import encode_extended_squitter
 from adsb.encode.ident import identification_me
 from adsb.encode.position import airborne_position_me
@@ -44,6 +46,32 @@ def test_help_exits_zero_and_lists_subcommands() -> None:
     assert result.returncode == 0, result.stderr
     for name in SUBCOMMANDS:
         assert name in result.stdout
+
+
+def test_version_prints_the_package_version() -> None:
+    result = run_cli("--version")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"adsb {adsb.__version__}"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", adsb.__version__)
+
+
+def test_pyproject_installs_an_adsb_command_with_that_version() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    config = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    assert config["project"]["scripts"] == {"adsb": "adsb.__main__:console"}
+    assert config["project"]["dynamic"] == ["version"]
+    assert config["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "adsb.__version__"}
+
+
+def test_the_adsb_command_calls_itself_adsb(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        console(["--help"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: adsb ")
+
+
+def test_python_m_adsb_calls_itself_that() -> None:
+    assert run_cli("--help").stdout.startswith("usage: python -m adsb ")
 
 
 def test_no_arguments_prints_usage_and_fails() -> None:

@@ -47,6 +47,7 @@ py -3.14 -m venv .venv                              # macOS/Linux: python3 -m ve
 pip install -e ".[dev,fast]"                        # fast = Numba, for the M6 fast path
 pip install -e ".[sdr]"                             # sdr = pyrtlsdr, for --rtlsdr (M8); also needs librtlsdr
 python data/fetch_modes1.py                         # the test recording, checked by SHA-256 (data/README.md)
+adsb --version                                      # `adsb` is pip's command for `python -m adsb`
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
 ruff check --no-cache .                             # no cache: a test written before its module

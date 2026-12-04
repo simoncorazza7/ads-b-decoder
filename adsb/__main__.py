@@ -1,4 +1,7 @@
-"""Command-line interface: `python -m adsb decode | run | synth | serve`.
+"""Command-line interface: `python -m adsb decode | run | check | record | synth | serve`.
+
+Installed with pip, the same is the `adsb` command (`adsb run ...`); `--version`
+gives the version.
 
 Each subcommand gets its flags in the milestone that builds it, so `--help`
 never advertises options that do nothing yet.
@@ -28,7 +31,7 @@ from typing import IO
 
 import numpy as np
 
-from adsb import demod, rtlsdr
+from adsb import __version__, demod, rtlsdr
 from adsb.beast import beast_frame
 from adsb.config import load_config
 from adsb.countries import AddressBlocks
@@ -901,11 +904,12 @@ def _add_serve(sub: argparse._SubParsersAction) -> None:
 # --- Parser -------------------------------------------------------------------
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = "python -m adsb") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m adsb",
+        prog=prog,
         description="A from-scratch 1090 MHz ADS-B / Mode S decoder.",
     )
+    parser.add_argument("--version", action="version", version=f"adsb {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
     _add_decode(sub)
@@ -918,9 +922,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, prog: str = "python -m adsb") -> int:
+    args = build_parser(prog).parse_args(argv)
     return args.handler(args)
+
+
+def console(argv: Sequence[str] | None = None) -> int:
+    """The `adsb` command pip installs ([project.scripts]): main, naming itself adsb."""
+    return main(argv, prog="adsb")
 
 
 if __name__ == "__main__":

@@ -119,6 +119,9 @@ python -m adsb run --ifile data/scenario.bin --json public/data --realtime --rec
 python -m adsb serve                                # in a second terminal: http://127.0.0.1:8080/
 ```
 
+`pip install` also puts an `adsb` command in the virtual environment, so `adsb run ...`
+is the same as `python -m adsb run ...`, and `adsb --version` says which version it is.
+
 Once there's an RTL-SDR (`pip install -e ".[sdr]"` plus the driver; not yet tried on
 real hardware):
 

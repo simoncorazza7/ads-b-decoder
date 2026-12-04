@@ -4,12 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adsb"
-version = "0.0.1"
+dynamic = ["version"]  # adsb.__version__, so `adsb --version` and pip agree
 description = "A from-scratch 1090 MHz ADS-B / Mode S decoder"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
 ]
+
+# `adsb` on the PATH of the environment it is installed in: the same as `python -m adsb`.
+[project.scripts]
+adsb = "adsb.__main__:console"
 
 [project.optional-dependencies]
 dev = [
@@ -23,6 +27,9 @@ dev = [
 fast = ["numba"]
 # M8: direct RTL-SDR input.
 sdr = ["pyrtlsdr"]
+
+[tool.setuptools.dynamic]
+version = {attr = "adsb.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["adsb*"]
