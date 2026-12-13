@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from adsb.config import load_config
+from adsb.health import STRONG_WARN
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "public" / "index.html"
@@ -85,3 +86,15 @@ def test_altitude_colours_are_the_validated_ramp() -> None:
     colours = re.findall(r'under: [\w,]+, colour: "(#[0-9a-f]{6})"', text)
     assert colours == ["#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
     assert "legend" in text and "altitude unknown" in text and "on the ground" in text
+
+
+def test_page_shows_the_receivers_last_minute_from_stats_json() -> None:
+    # stats.json (adsb/stats.py) in dump1090-fa's layout: the last whole minute, or
+    # before there is one, the minute so far.
+    text = page()
+    assert "data/stats.json" in text
+    for field in ("last1min", "latest", "local.signal", "local.noise", "strong_signals"):
+        assert field in text, field
+    # The page warns of strong signals at the same share as `adsb check` does.
+    warn = re.search(r"const STRONG_WARN = ([\d.]+);", text)
+    assert warn is not None and float(warn.group(1)) == STRONG_WARN

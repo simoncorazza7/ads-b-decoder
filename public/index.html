@@ -12,6 +12,9 @@
                         gs, track, baro_rate, lat, lon, seen_pos, seen, ...}]}
     data/countries.json [[start, end, country, code], ...]: ICAO's address blocks,
                         first match wins (adsb/countries.py), read once
+    data/range.json     the coverage outline (adsb/coverage.py), every 10 s
+    data/stats.json     receiver statistics in dump1090-fa's layout (adsb/stats.py),
+                        every 10 s: the message rate, signal and noise under the count
   The receiver location only ever comes from data/receiver.json (gitignored).
 
   Beside the map, a list of every aircraft heard, sortable by any column; picking
@@ -42,7 +45,8 @@
   }
   #panel header { padding: 8px 10px; border-bottom: 1px solid var(--rule); }
   #panel h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
-  #status { color: var(--ink-muted); }
+  #status, #receiver-stats { color: var(--ink-muted); }
+  #receiver-stats .warn { color: #b45309; }
   #list-wrap { flex: 1; overflow-y: auto; }
   #list { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   #list th, #list td { padding: 4px 8px; text-align: right; white-space: nowrap; }
@@ -101,6 +105,7 @@
     <header>
       <h1>Aircraft <span id="count"></span></h1>
       <div id="status">Waiting for data/aircraft.json …</div>
+      <div id="receiver-stats"></div>
     </header>
     <div id="list-wrap">
       <table id="list">
@@ -125,6 +130,9 @@ const RING_NM = [50, 100, 150];
 const METRES_PER_NM = 1852;
 const TRAIL_S = 60;    // keep this much of each aircraft's track
 const STALE_S = 15;    // fade a position older than this
+// More than this share of messages above -3 dBFS suggests too much gain, as
+// `adsb check` says (adsb/health.py; dump1090-fa counts them as strong_signals).
+const STRONG_WARN = 0.05;
 
 // Altitude bands, low to high: below `under` feet, coloured with one step of the
 // validated blue ramp (see the comment at the top).
@@ -540,10 +548,47 @@ async function loadOutline() {
   if (!map.hasLayer(state.outline)) state.outline.addTo(map).bringToBack();
 }
 
+// The receiver's last whole minute from data/stats.json, or before there is one,
+// the minute so far: message rate, mean signal, noise floor and strong signals.
+async function loadStats() {
+  let stats;
+  try {
+    stats = await fetchJson("data/stats.json");
+  } catch {
+    return;  // `run` has not written it yet
+  }
+  const period = stats.last1min.end > stats.last1min.start ? stats.last1min : stats.latest;
+  const seconds = period.end - period.start;
+  const element = document.getElementById("receiver-stats");
+  if (!(seconds > 0)) {
+    element.textContent = "";
+    return;
+  }
+  const shown = seconds < 10 ? seconds.toFixed(1) : Math.round(seconds);
+  const label = period === stats.last1min ? "Last minute" : `Last ${shown} s`;
+  const parts = [`${label}: ${(period.messages / seconds).toFixed(1)} messages/s`];
+  if (Number.isFinite(period.local.signal)) parts.push(`signal ${period.local.signal.toFixed(1)} dBFS`);
+  if (Number.isFinite(period.local.noise)) parts.push(`noise ${period.local.noise.toFixed(1)} dBFS`);
+  element.textContent = parts.join(" · ");
+  if (period.messages > 0) {
+    const strong = period.local.strong_signals / period.messages;
+    const span = document.createElement("span");
+    span.textContent = ` · ${(100 * strong).toFixed(1)}% strong`;
+    if (strong > STRONG_WARN) {
+      span.className = "warn";
+      span.textContent += " (over 5%: the gain may be too high)";
+    }
+    element.append(span);
+  }
+}
+
 async function tick() {
   if (!state.receiverLoaded) state.receiverLoaded = await loadReceiver();
   if (!state.countries) state.countries = await loadCountries();
-  if (state.ticks++ % 10 === 0) await loadOutline();
+  if (state.ticks++ % 10 === 0) {
+    await loadOutline();
+    await loadStats();
+  }
   try {
     update(await fetchJson("data/aircraft.json"));
   } catch (error) {
