@@ -9,6 +9,7 @@ from pathlib import Path
 
 from adsb.config import load_config
 from adsb.health import STRONG_WARN
+from adsb.output import HISTORY_INTERVAL_S, HISTORY_SIZE
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "public" / "index.html"
@@ -98,3 +99,12 @@ def test_page_shows_the_receivers_last_minute_from_stats_json() -> None:
     # The page warns of strong signals at the same share as `adsb check` does.
     warn = re.search(r"const STRONG_WARN = ([\d.]+);", text)
     assert warn is not None and float(warn.group(1)) == STRONG_WARN
+
+
+def test_the_selected_aircraft_shows_its_track_from_the_history_files() -> None:
+    # Picking an aircraft draws its track for as far back as the history files go
+    # (adsb/output.py), filled in from them when the page opens.
+    text = page()
+    assert "history_${" in text and "receiver.history" in text
+    track = re.search(r"const TRACK_S = (\d+);", text)
+    assert track is not None and int(track.group(1)) == HISTORY_SIZE * HISTORY_INTERVAL_S

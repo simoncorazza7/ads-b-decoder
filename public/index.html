@@ -15,10 +15,14 @@
     data/range.json     the coverage outline (adsb/coverage.py), every 10 s
     data/stats.json     receiver statistics in dump1090-fa's layout (adsb/stats.py),
                         every 10 s: the message rate, signal and noise under the count
+    data/history_N.json aircraft.json as it was, every 30 s for the last hour
+                        (receiver.json's "history" says how many), read once when
+                        the page opens, so the tracks so far are there at once
   The receiver location only ever comes from data/receiver.json (gitignored).
 
   Beside the map, a list of every aircraft heard, sortable by any column; picking
-  a row shows the aircraft on the map, and picking a plane picks its row.
+  a row shows the aircraft on the map, and picking a plane picks its row. Every
+  aircraft trails its last minute; the one picked shows its last hour.
 
   Icons are coloured by altitude band, light to dark blue, low to high: one hue,
   an ordinal ramp, validated for monotone lightness, visible steps and contrast
@@ -128,7 +132,8 @@
 
 const RING_NM = [50, 100, 150];
 const METRES_PER_NM = 1852;
-const TRAIL_S = 60;    // keep this much of each aircraft's track
+const TRAIL_S = 60;    // the trail behind each aircraft
+const TRACK_S = 3600;  // the picked aircraft's track: as far back as the history files go
 const STALE_S = 15;    // fade a position older than this
 // More than this share of messages above -3 dBFS suggests too much gain, as
 // `adsb check` says (adsb/health.py; dump1090-fa counts them as strong_signals).
@@ -170,6 +175,9 @@ const state = {
   sort: { key: "dist", dir: 1 },
   countries: null,      // data/countries.json once loaded: [[start, end, country, code], ...]
   ticks: 0,
+  historyFiles: 0,      // receiver.json's "history": how many history_N.json there are
+  historyLoaded: false,
+  seed: new Map(),      // hex -> track points from the history files, until the plane appears
   // The receiver's coverage from data/range.json: the farthest position heard in each
   // 5-degree sector of bearing, joined up (adsb/coverage.py). Redrawn every 10 s.
   outline: L.polygon([], {
@@ -219,6 +227,7 @@ async function loadReceiver() {
     return false;  // `run` has not started yet; try again next time
   }
   if (Number.isFinite(receiver.refresh) && receiver.refresh > 0) state.refreshMs = receiver.refresh;
+  if (Number.isInteger(receiver.history)) state.historyFiles = receiver.history;
   if (Number.isFinite(receiver.lat) && Number.isFinite(receiver.lon)) {
     const here = L.latLng(receiver.lat, receiver.lon);
     state.receiver = here;
@@ -322,7 +331,9 @@ function detailsTable(a) {
 }
 
 function addPlane(a) {
-  const plane = { points: [], data: a };
+  // Its track so far from the history files, if they have one.
+  const plane = { points: state.seed.get(a.hex) || [], data: a };
+  state.seed.delete(a.hex);
   plane.marker = L.marker([a.lat, a.lon], {
     icon: L.divIcon({ className: "plane", html: PLANE_SVG, iconSize: [24, 24], iconAnchor: [12, 12] }),
     keyboard: false,
@@ -334,6 +345,15 @@ function addPlane(a) {
   });
   plane.trail = L.polyline([], { color: "#2563eb", weight: 2, opacity: 0.55, interactive: false }).addTo(map);
   return plane;
+}
+
+// The last minute behind each aircraft, or the last hour behind the one picked.
+function drawTrail(plane, now) {
+  const picked = plane.data.hex === state.selected;
+  const since = now - (picked ? TRACK_S : TRAIL_S);
+  const points = plane.points.filter((p) => p.t >= since && p.t <= now);
+  plane.trail.setLatLngs(points.map((p) => [p.lat, p.lon]));
+  plane.trail.setStyle(picked ? { weight: 3, opacity: 0.85 } : { weight: 2, opacity: 0.55 });
 }
 
 function updatePlane(plane, a, now) {
@@ -348,12 +368,33 @@ function updatePlane(plane, a, now) {
   element.classList.toggle("selected", a.hex === state.selected);
   if (plane.marker.isPopupOpen()) plane.marker.setPopupContent(detailsTable(a));
 
-  // The trail: a point whenever the position changes, kept for TRAIL_S of file time.
+  // The track: a point whenever the position changes, kept for TRACK_S of file time.
   const t = now - a.seen_pos;
   const last = plane.points[plane.points.length - 1];
   if (!last || last.lat !== a.lat || last.lon !== a.lon) plane.points.push({ lat: a.lat, lon: a.lon, t });
-  plane.points = plane.points.filter((p) => p.t >= now - TRAIL_S);
-  plane.trail.setLatLngs(plane.points.map((p) => [p.lat, p.lon]));
+  plane.points = plane.points.filter((p) => p.t >= now - TRACK_S);
+  drawTrail(plane, now);
+}
+
+// The history files (adsb/output.py): aircraft.json every 30 s for the last hour.
+// Read once, when the page opens, into each aircraft's track so far.
+async function loadHistory() {
+  const indexes = Array.from({ length: state.historyFiles }, (_, i) => i);
+  const results = await Promise.allSettled(indexes.map((i) => fetchJson(`data/history_${i}.json`)));
+  const snapshots = results
+    .filter((r) => r.status === "fulfilled")
+    .map((r) => r.value)
+    .sort((x, y) => x.now - y.now);  // the files are a ring: oldest first is not file order
+  for (const snapshot of snapshots) {
+    for (const a of snapshot.aircraft.filter(hasPosition)) {
+      if (!state.seed.has(a.hex)) state.seed.set(a.hex, []);
+      const points = state.seed.get(a.hex);
+      const last = points[points.length - 1];
+      if (!last || last.lat !== a.lat || last.lon !== a.lon) {
+        points.push({ lat: a.lat, lon: a.lon, t: snapshot.now - a.seen_pos });
+      }
+    }
+  }
 }
 
 function removePlane(plane) {
@@ -447,6 +488,7 @@ function select(hex, { pan = false } = {}) {
   }
   for (const [key, p] of state.planes) {
     p.marker.getElement()?.classList.toggle("selected", key === hex);
+    if (state.lastNow !== null) drawTrail(p, state.lastNow);  // the picked one's hour
   }
   for (const row of document.querySelectorAll("#list tbody tr")) {
     row.classList.toggle("selected", row.dataset.hex === hex);
@@ -500,6 +542,7 @@ function update(data) {
     // File time went backwards: a new replay. Start the picture afresh.
     for (const plane of state.planes.values()) removePlane(plane);
     state.planes.clear();
+    state.seed.clear();
     state.selected = null;
   }
   state.lastNow = data.now;
@@ -584,6 +627,10 @@ async function loadStats() {
 
 async function tick() {
   if (!state.receiverLoaded) state.receiverLoaded = await loadReceiver();
+  if (state.receiverLoaded && !state.historyLoaded) {
+    await loadHistory();
+    state.historyLoaded = true;
+  }
   if (!state.countries) state.countries = await loadCountries();
   if (state.ticks++ % 10 === 0) {
     await loadOutline();
