@@ -358,7 +358,11 @@ def test_run_writes_receiver_json_beside_aircraft_json(tmp_path: Path) -> None:
     assert run_cli(*args, "--receiver", RECEIVER).returncode == 0
     receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
     version = receiver["version"]
-    assert receiver == {"version": version, "refresh": 1000, "history": 0, "lat": 52.0, "lon": 4.5}
+    # One snapshot (the file is shorter than a second), so one history file.
+    assert receiver == {"version": version, "refresh": 1000, "history": 1, "lat": 52.0, "lon": 4.5}
+    history = (out_dir / "history_0.json").read_text(encoding="utf-8")
+    assert history == (out_dir / "aircraft.json").read_text(encoding="utf-8")
+    assert not (out_dir / "history_1.json").exists()
 
 
 def test_run_without_a_receiver_writes_no_location(tmp_path: Path) -> None:
@@ -369,7 +373,7 @@ def test_run_without_a_receiver_writes_no_location(tmp_path: Path) -> None:
     result = run_cli("run", "--ifile", str(path), "--json", str(out_dir), cwd=work)
     assert result.returncode == 0, result.stderr
     receiver = json.loads((out_dir / "receiver.json").read_text(encoding="utf-8"))
-    assert receiver == {"version": receiver["version"], "refresh": 1000, "history": 0}
+    assert receiver == {"version": receiver["version"], "refresh": 1000, "history": 1}
 
 
 def test_run_realtime_writes_the_same_json(tmp_path: Path) -> None:

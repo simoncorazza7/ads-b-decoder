@@ -99,5 +99,12 @@ def test_receiver_json_follows_dump1090_fa(feed: str) -> None:
     data = fetch(f"{feed}/dump1090/data/receiver.json")
     assert isinstance(data["version"], str)
     assert data["refresh"] == 1000  # ms between aircraft.json updates
-    assert data["history"] == 0  # we write no history_N.json files
+    assert data["history"] == 1  # history_0.json only: the file is shorter than 30 s
     assert (data["lat"], data["lon"]) == (52.0, 4.5)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_history_files_are_where_dump1090_keeps_them(feed: str, path: str) -> None:
+    # history_N.json is aircraft.json as it was (README-json.md); SkyAware and
+    # tar1090 read them for the trails so far when a page opens.
+    assert fetch(f"{feed}{path}/history_0.json") == fetch(f"{feed}{path}/aircraft.json")

@@ -43,6 +43,7 @@ from adsb.io import SAMPLE_RATE_HZ, Chunk, WallClock, read_chunks, read_stream, 
 from adsb.message import KnownAddresses, from_hex
 from adsb.net import Broadcaster
 from adsb.output import (
+    History,
     LiveMonitor,
     Pacer,
     aircraft_json,
@@ -289,6 +290,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.interactive:
         _enable_ansi()
     pacer = Pacer() if args.realtime else None
+    history = History()  # history_N.json, as dump1090-fa keeps them
     started_s = time.time()  # with --realtime, file time 0 is pinned to this moment
     # Live, stream time is pinned to the wall clock: aircraft.json gets Unix time,
     # and a monitor reports each minute and warns if decoding falls behind.
@@ -353,7 +355,15 @@ def _run(args: argparse.Namespace) -> int:
         sbs.flush()
         beast.flush()
         if args.json:
-            write_json_atomic(args.json / "aircraft.json", aircraft_json(tracker, now_s, epoch_s()))
+            aircraft = aircraft_json(tracker, now_s, epoch_s())
+            write_json_atomic(args.json / "aircraft.json", aircraft)
+            written = history.count
+            index = history.snapshot(now_s)
+            if index is not None:
+                write_json_atomic(args.json / f"history_{index}.json", aircraft)
+                if history.count != written:  # one more: say so, as dump1090-fa does
+                    receiver_data = receiver_json(receiver, interval_s, history.count)
+                    write_json_atomic(args.json / "receiver.json", receiver_data)
             write_text_atomic(args.json / "data.json", legacy_data_json(tracker))  # antirez's
         if stats is not None:
             stats.update(now_s)

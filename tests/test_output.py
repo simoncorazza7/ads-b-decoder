@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import adsb
 from adsb.decode import decode_extended_squitter, decode_message
 from adsb.decode.status import OperationalStatus, TargetState
 from adsb.demod import Demodulated
@@ -18,6 +19,8 @@ from adsb.encode.surveillance import encode_ac13, encode_id13, encode_reply
 from adsb.encode.velocity import ground_velocity_me
 from adsb.message import check_message, from_hex
 from adsb.output import (
+    HISTORY_SIZE,
+    History,
     LiveMonitor,
     Pacer,
     aircraft_json,
@@ -207,10 +210,25 @@ def test_table_lists_each_aircraft() -> None:
 
 def test_receiver_json_gives_the_refresh_interval_and_location() -> None:
     data = receiver_json((52.0, 4.5), 1.0)
-    # dump1090-fa's keys, in its order; history 0: we write no history_N.json files.
+    # dump1090-fa's keys, in its order; history: how many history_N.json files there are.
     assert list(data) == ["version", "refresh", "history", "lat", "lon"]
-    assert data["version"].startswith("adsb")
+    assert data["version"] == f"adsb {adsb.__version__}"
     assert (data["refresh"], data["history"], data["lat"], data["lon"]) == (1000, 0, 52.0, 4.5)
+    assert receiver_json(None, 1.0, history=7)["history"] == 7
+
+
+def test_history_is_kept_every_30_s_in_a_ring_of_120() -> None:
+    # dump1090-fa (dump1090.c backgroundTasks): one at the first update, then one 30 s
+    # after the last, in history_0.json to history_119.json, round and round.
+    history = History()
+    kept = []
+    for second in range(1, 3700):
+        index = history.snapshot(float(second))
+        if index is not None:
+            kept.append((second, index, history.count))
+    assert kept[:3] == [(1, 0, 1), (31, 1, 2), (61, 2, 3)]
+    assert kept[HISTORY_SIZE - 1] == (3571, 119, 120)
+    assert kept[HISTORY_SIZE] == (3601, 0, 120)  # an hour on, the oldest is replaced
 
 
 def test_receiver_json_without_a_location_has_none() -> None:

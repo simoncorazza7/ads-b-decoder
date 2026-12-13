@@ -28,9 +28,15 @@ receiver.json follows readsb too: "refresh" (how often aircraft.json is rewritte
 in ms) and, when the receiver's location is known, "lat" and "lon". The web map
 reads it to centre itself and draw range rings. It is written beside
 aircraft.json (public/data, which git ignores), so the location stays out of git.
+Its "history" counts the history files so far.
+
+History files follow dump1090-fa (dump1090.c backgroundTasks): a copy of
+aircraft.json in history_0.json at the first snapshot and then every
+HISTORY_INTERVAL_S (30 s), in HISTORY_SIZE (120) files used round and round, so
+the last hour is kept. Until all of them are written, receiver.json is rewritten
+with each one, so readers (SkyAware, tar1090) know how many to fetch.
 """
 
-import importlib.metadata
 import json
 import math
 import os
@@ -41,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from adsb import __version__
 from adsb.bits import me_bits
 from adsb.countries import AddressBlocks
 from adsb.decode import Payload
@@ -265,21 +272,43 @@ def _antirez_degrees(track_deg: float | None) -> int:
     return whole + 360 if whole < 0 else whole
 
 
-def receiver_json(receiver: tuple[float, float] | None, refresh_s: float) -> dict[str, Any]:
+def receiver_json(
+    receiver: tuple[float, float] | None, refresh_s: float, history: int = 0
+) -> dict[str, Any]:
     """dump1090-fa's and readsb's receiver.json: the version, the refresh interval
-    in ms, the number of history files (0: we write none), and the location if
+    in ms, the number of history files written so far, and the location if
     known. Programs written for dump1090 may expect every key but the location."""
-    data: dict[str, Any] = {"version": _version(), "refresh": round(refresh_s * 1000), "history": 0}
+    data: dict[str, Any] = {
+        "version": f"adsb {__version__}",
+        "refresh": round(refresh_s * 1000),
+        "history": history,
+    }
     if receiver is not None:
         data["lat"], data["lon"] = receiver
     return data
 
 
-def _version() -> str:
-    try:
-        return f"adsb {importlib.metadata.version('adsb')}"
-    except importlib.metadata.PackageNotFoundError:  # run from a source tree, not installed
-        return "adsb"
+HISTORY_SIZE = 120  # dump1090-fa's: history_0.json to history_119.json
+HISTORY_INTERVAL_S = 30.0  # an hour of history in all
+
+
+class History:
+    """When to write a history file and which one (see the module docstring)."""
+
+    def __init__(self) -> None:
+        self.count = 0  # files written so far, at most HISTORY_SIZE
+        self._next_index = 0
+        self._next_s: float | None = None  # due at the first snapshot
+
+    def snapshot(self, now_s: float) -> int | None:
+        """At a snapshot: the index of the history file to write now, or None."""
+        if self._next_s is not None and now_s < self._next_s:
+            return None
+        index = self._next_index
+        self._next_index = (index + 1) % HISTORY_SIZE
+        self.count = min(self.count + 1, HISTORY_SIZE)
+        self._next_s = now_s + HISTORY_INTERVAL_S
+        return index
 
 
 def _json_text(data: dict[str, Any]) -> str:
