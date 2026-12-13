@@ -15,7 +15,10 @@ each aircraft with, in readsb's order:
 - squawk (four octal digits, from DF5/21 replies or TC 28), emergency, category;
 - the autopilot's settings from TC 29: nav_qnh (1), nav_altitude_mcp or
   nav_altitude_fms, nav_heading (1), nav_modes;
-- lat and lon (6), the position's nic and rc (metres), seen_pos (3);
+- lat and lon (6), the position's nic and rc (metres), seen_pos (3), and when the
+  receiver's location is known, r_dst and r_dir: the distance (NM, 3) and bearing
+  (degrees, 1) from it. readsb approximates them in single precision, within
+  0.25%; these are exact (haversine and the initial great-circle bearing);
 - version, nic_baro, nac_p, nac_v, sil, sil_type, gva and sda (TC 19, 29 and 31,
   and for version 0 the position type code: decode/integrity.py, tracker.py);
 - messages, seen (1) and rssi (1).
@@ -50,6 +53,7 @@ from typing import Any
 from adsb import __version__
 from adsb.bits import me_bits
 from adsb.countries import AddressBlocks
+from adsb.coverage import bearing_deg
 from adsb.decode import Payload
 from adsb.decode.commb import CommB, candidates
 from adsb.decode.ident import Identification
@@ -60,7 +64,7 @@ from adsb.decode.surveillance import Identity, ReplyAltitude
 from adsb.decode.velocity import AirVelocity, GroundVelocity
 from adsb.demod import Demodulated
 from adsb.message import Message, to_hex
-from adsb.tracker import NON_ICAO, Aircraft, Tracker
+from adsb.tracker import METERS_PER_NM, NON_ICAO, Aircraft, Tracker, great_circle_m
 
 # With TC 1-4, the emitter category set is D, C, B or A (readsb's "A3" etc.).
 CATEGORY_SET = {1: "D", 2: "C", 3: "B", 4: "A"}
@@ -146,7 +150,9 @@ def describe(d: Demodulated, payload: Payload | None) -> str:
     return line
 
 
-def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
+def _aircraft_entry(
+    a: Aircraft, now_s: float, receiver: tuple[float, float] | None = None
+) -> dict[str, Any]:
     entry: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
     if a.callsign is not None:
         entry["flight"] = a.callsign.ljust(8)
@@ -206,6 +212,10 @@ def _aircraft_entry(a: Aircraft, now_s: float) -> dict[str, Any]:
         if a.pos_nic is not None and a.pos_rc is not None:
             entry["nic"], entry["rc"] = a.pos_nic, a.pos_rc
         entry["seen_pos"] = round(now_s - a.position.t_s, 3)
+        if receiver is not None:
+            here = (a.position.lat_deg, a.position.lon_deg)
+            entry["r_dst"] = round(great_circle_m(*receiver, *here) / METERS_PER_NM, 3)
+            entry["r_dir"] = round(bearing_deg(*receiver, *here), 1) % 360  # 359.96 is 0.0
     for name in ("version", "nic_baro", "nac_p", "nac_v", "sil", "sil_type", "gva", "sda"):
         if (value := getattr(a, name)) is not None:
             entry[name] = value
@@ -226,7 +236,10 @@ def aircraft_json(tracker: Tracker, now_s: float, epoch_s: float = 0.0) -> dict[
     return {
         "now": round(epoch_s + now_s, 3),
         "messages": tracker.messages,
-        "aircraft": [_aircraft_entry(tracker.aircraft[k], now_s) for k in sorted(tracker.aircraft)],
+        "aircraft": [
+            _aircraft_entry(tracker.aircraft[k], now_s, tracker.receiver)
+            for k in sorted(tracker.aircraft)
+        ],
     }
 
 

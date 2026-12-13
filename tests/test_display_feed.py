@@ -27,8 +27,9 @@ DUMP1090_FA_AIRCRAFT_KEYS = frozenset(
     " nav_altitude_fms nav_heading nav_modes lat lon nic rc seen_pos version nic_baro nac_p"
     " nac_v sil sil_type gva sda modea modec mlat tisb messages seen rssi".split()
 )
-# ... and readsb's additions that we also write: wind and temperature from Comm-B.
-READSB_EXTRAS = frozenset({"wd", "ws", "oat", "tat"})
+# ... and readsb's additions that we also write: wind and temperature from Comm-B,
+# and the distance and bearing from the receiver.
+READSB_EXTRAS = frozenset({"wd", "ws", "oat", "tat", "r_dst", "r_dir"})
 
 NUMBER = (int, float)
 TYPES: dict[str, Any] = {

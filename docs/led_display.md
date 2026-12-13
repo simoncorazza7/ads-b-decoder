@@ -57,6 +57,9 @@ it, among them `hex`, `flight` (8 characters, padded with spaces), `alt_baro`
 (ft), `gs` (kt), `track` (degrees true), `baro_rate` (ft/min), `squawk`,
 `category`, `lat`, `lon`, `seen`, `seen_pos`, `messages` and `rssi`. The Comm-B
 and status fields (stretch goals 2-4) are there when heard, under readsb's names.
+When the receiver's location is known, each aircraft with a position also has
+readsb's `r_dst` and `r_dir`: its distance (NM) and bearing (degrees) from the
+receiver, handy for a display that shows how far away a plane is.
 `receiver.json` has `version`, `refresh` (ms), `history` and, when known, the
 receiver's `lat` and `lon`.
 

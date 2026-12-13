@@ -1,9 +1,11 @@
 """AVR lines, decoded summaries, aircraft.json and the terminal table."""
 
 import json
+import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import adsb
@@ -31,7 +33,7 @@ from adsb.output import (
     render_table,
     write_json_atomic,
 )
-from adsb.tracker import Tracker
+from adsb.tracker import Aircraft, Fix, Tracker
 from tests.vectors import DF11_ACQ, IDENT_KLM1023, POS_EVEN, VEL_AIR, VEL_GROUND
 
 
@@ -582,3 +584,62 @@ def test_the_table_gives_the_country_of_registration() -> None:
     tracker, _ = tracked()  # 4840D6: the Netherlands' block
     lines = render_table(tracker, 3.0, AddressBlocks.load()).splitlines()
     assert lines[0].split()[-1] == "CTRY" and lines[2].split()[-1] == "NL"
+
+
+# --- Distance and bearing from the receiver (readsb's r_dst and r_dir) ----------------
+
+F = np.float32
+
+
+def readsb_greatcircle_m(lat0: float, lon0: float, lat1: float, lon1: float) -> float:
+    """readsb's greatcircle (util.c), in its single-precision branches: a flat-earth
+    approximation within 3 degrees, else the spherical law of cosines."""
+    lat0, lon0, lat1, lon1 = map(math.radians, (lat0, lon0, lat1, lon1))
+    dlat, dlon = abs(lat1 - lat0), abs(lon1 - lon0)
+    if dlat < math.radians(3) and dlon < math.radians(3) and abs(lat1) < math.radians(80):
+        avglat = F(lat0) + (F(lat1) - F(lat0)) * F(0.5)
+        dmer = F(dlat) * F(6378.1370e3)
+        dequ = F(dlon) * F(6356.7523e3) * np.cos(avglat)
+        return float(np.sqrt(dmer * dmer + dequ * dequ))
+    c = np.sin(F(lat0)) * np.sin(F(lat1)) + np.cos(F(lat0)) * np.cos(F(lat1)) * np.cos(F(dlon))
+    return float(F(6371e3) * np.arccos(c))
+
+
+def readsb_bearing_deg(lat0: float, lon0: float, lat1: float, lon1: float) -> float:
+    """readsb's bearing (util.c), in single precision."""
+    lat0, lon0, lat1, lon1 = (F(math.radians(v)) for v in (lat0, lon0, lat1, lon1))
+    y = np.sin(lon1 - lon0) * np.cos(lat1)
+    x = np.cos(lat0) * np.sin(lat1) - np.sin(lat0) * np.cos(lat1) * np.cos(lon1 - lon0)
+    return float((np.degrees(np.arctan2(y, x)) + F(360)) % F(360))
+
+
+@pytest.mark.parametrize(
+    "lat, lon",
+    [(52.9, 5.6), (51.2, 3.1), (52.0, 4.6), (53.5, 4.5), (49.0, 0.5), (55.5, 9.0)],
+)
+def test_aircraft_json_gives_distance_and_bearing_from_the_receiver(lat: float, lon: float) -> None:
+    # readsb (json_out.c): r_dst in NM (3 decimals) and r_dir in degrees (1), after
+    # seen_pos, for an aircraft with a position when the receiver's location is known.
+    # readsb approximates both in single precision, within 0.25% by its own checks
+    # (util.c); ours are exact, so they agree that closely.
+    receiver = (52.0, 4.5)
+    tracker = Tracker(receiver=receiver)
+    tracker.aircraft[1] = Aircraft(key=1, last_seen_s=1.0, position=Fix(lat, lon, 1.0))
+    (entry,) = aircraft_json(tracker, now_s=2.0)["aircraft"]
+    keys = list(entry)
+    assert keys[keys.index("seen_pos") + 1 : keys.index("seen_pos") + 3] == ["r_dst", "r_dir"]
+    expected_nm = readsb_greatcircle_m(*receiver, lat, lon) / 1852
+    assert entry["r_dst"] == pytest.approx(expected_nm, rel=0.0025)
+    assert entry["r_dst"] == round(entry["r_dst"], 3)
+    direction = readsb_bearing_deg(*receiver, lat, lon)
+    assert abs((entry["r_dir"] - direction + 180) % 360 - 180) < 0.3
+    assert entry["r_dir"] == round(entry["r_dir"], 1) and 0 <= entry["r_dir"] < 360
+
+
+def test_no_distance_without_a_receiver_or_a_position() -> None:
+    tracker = Tracker()
+    tracker.aircraft[1] = Aircraft(key=1, last_seen_s=1.0, position=Fix(52.9, 5.6, 1.0))
+    assert "r_dst" not in aircraft_json(tracker, now_s=2.0)["aircraft"][0]
+    tracker = Tracker(receiver=(52.0, 4.5))
+    tracker.aircraft[1] = Aircraft(key=1, last_seen_s=1.0)
+    assert "r_dir" not in aircraft_json(tracker, now_s=2.0)["aircraft"][0]
