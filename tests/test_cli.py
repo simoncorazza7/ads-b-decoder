@@ -27,7 +27,7 @@ from adsb.scenario import read_truth
 from tests.test_rtlsdr import FakeRtlSdr
 from tests.vectors import ALL_VECTORS, DF11_ACQ, DF11_IID, IDENT_KLM1023, POS_EVEN
 
-SUBCOMMANDS = ["decode", "run", "synth", "serve"]
+SUBCOMMANDS = ["decode", "run", "check", "record", "synth", "serve", "sightings"]
 RECEIVER = "52.0,4.5"  # a public test location
 
 

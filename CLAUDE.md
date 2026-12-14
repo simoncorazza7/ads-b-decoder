@@ -69,6 +69,7 @@ python -m adsb serve --host 0.0.0.0                 # the same to the network, e
 rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
 python -m adsb run --rtlsdr --json public/data     # live, straight from the dongle (--gain, --ppm, --device-index)
 python -m adsb run --ifile data/bench60.bin --log data/sightings.jsonl   # a line per aircraft as it leaves
+python -m adsb sightings data/sightings.jsonl       # the log summed up: days, types, airlines, farthest
 python -m adsb check --rtlsdr                       # receiver health: noise floor, clipping, messages, hints (or --ifile)
 python -m adsb record --seconds 60 --out data/first.bin   # the dongle's raw samples, to replay with --ifile
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
@@ -87,7 +88,7 @@ python -I docs/make_icao_ranges.py flags.js adsb/data/icao_ranges.csv   # the co
 
 ```
 adsb/
-  __main__.py     CLI: decode | run | check | record | synth | serve
+  __main__.py     CLI: decode | run | check | record | synth | serve | sightings
   config.py       loads config.toml, overlaid by config.local.toml (receiver location)
   io.py           IQ byte format and sources (file, stdin); chunking with overlap
   rtlsdr.py       the dongle via pyrtlsdr (optional): tuning, asynchronous reads, dropped blocks
@@ -107,6 +108,7 @@ adsb/
   coverage.py     range outline: the farthest position heard in each 5-degree sector
   countries.py    the country an ICAO address belongs to; blocks in adsb/data/icao_ranges.csv
   aircraftdb.py   registration, type and operator by address, from tar1090-db's aircraft.csv.gz
+  sightings.py    the sightings log (`run --log`) summed up, for `adsb sightings`
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
   stats.py        stats.json as dump1090-fa writes it: samples, preambles, signal, CPR outcomes, tracks, CPU
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry

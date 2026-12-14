@@ -60,6 +60,7 @@ from adsb.output import (
 from adsb.sbs import sbs_line
 from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
+from adsb.sightings import format_summary, read_log, summarize
 from adsb.stats import CpuMeter, ReceiverStats, SampleMeter
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 from adsb.tracker import METERS_PER_NM, Aircraft, Declination, Fix, Tracker, great_circle_m, replay
@@ -964,6 +965,37 @@ def _add_serve(sub: argparse._SubParsersAction) -> None:
     p.set_defaults(handler=_serve)
 
 
+# --- sightings ----------------------------------------------------------------
+
+
+def _sightings(args: argparse.Namespace) -> int:
+    if not args.log.is_file():
+        print(
+            f"adsb sightings: no log at {args.log} (`adsb run --log FILE` writes one)",
+            file=sys.stderr,
+        )
+        return 1
+    visits, skipped = read_log(args.log)
+    print(format_summary(summarize(visits, top=args.top), args.log), end="")
+    if skipped:
+        print(f"adsb sightings: skipped {skipped:,} lines that aren't sightings", file=sys.stderr)
+    return 0
+
+
+def _add_sightings(sub: argparse._SubParsersAction) -> None:
+    text = "Summarize a sightings log (`run --log`): days, types, airlines, farthest, highest."
+    p = sub.add_parser("sightings", help=text, description=text)
+    p.add_argument(
+        "log",
+        type=Path,
+        nargs="?",
+        default=Path("data/sightings.jsonl"),
+        help="the log (default: data/sightings.jsonl)",
+    )
+    p.add_argument("--top", type=int, default=10, help="lines in each list (default: 10)")
+    p.set_defaults(handler=_sightings)
+
+
 # --- Parser -------------------------------------------------------------------
 
 
@@ -981,6 +1013,7 @@ def build_parser(prog: str = "python -m adsb") -> argparse.ArgumentParser:
     _add_record(sub)
     _add_synth(sub)
     _add_serve(sub)
+    _add_sightings(sub)
 
     return parser
 
