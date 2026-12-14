@@ -74,7 +74,7 @@ def test_page_names_the_country_of_registration() -> None:
 
 def test_the_list_beside_the_map_sorts_by_every_column() -> None:
     text = page()
-    for key in ("name", "alt", "gs", "dist", "country"):
+    for key in ("name", "type", "alt", "gs", "dist", "country"):
         assert f'data-key="{key}"' in text, key
     assert "aria-sort" in text  # the sorted column says so to screen readers too
 

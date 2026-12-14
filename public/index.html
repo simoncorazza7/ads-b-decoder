@@ -44,7 +44,7 @@
   #app { display: flex; height: 100%; }
   #map { flex: 1; height: 100%; }
   #panel {
-    width: 380px; display: flex; flex-direction: column;
+    width: 430px; display: flex; flex-direction: column;
     background: var(--panel); border-left: 1px solid var(--rule);
   }
   #panel header { padding: 8px 10px; border-bottom: 1px solid var(--rule); }
@@ -54,7 +54,9 @@
   #list-wrap { flex: 1; overflow-y: auto; }
   #list { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   #list th, #list td { padding: 4px 8px; text-align: right; white-space: nowrap; }
-  #list th:first-child, #list td:first-child { text-align: left; }
+  #list th:first-child, #list td:first-child, #list th:nth-child(2), #list td:nth-child(2) {
+    text-align: left;
+  }
   #list th {
     position: sticky; top: 0; z-index: 1; background: var(--header);
     border-bottom: 1px solid var(--rule); font-weight: 600; color: var(--ink-muted);
@@ -116,6 +118,7 @@
         <thead>
           <tr>
             <th data-key="name"><button type="button" title="Callsign, or address">Flight</button></th>
+            <th data-key="type"><button type="button" title="ICAO type designator, from the aircraft database">Type</button></th>
             <th data-key="alt"><button type="button" title="Barometric altitude, feet">Alt ft</button></th>
             <th data-key="gs"><button type="button" title="Ground speed, knots">GS kt</button></th>
             <th data-key="dist"><button type="button" title="Distance from the receiver, nautical miles">Dist NM</button></th>
@@ -421,6 +424,7 @@ function removePlane(plane) {
 // What each column shows and sorts by. Sort values that are null go last either way.
 const COLUMNS = {
   name: { first: 1, value: (a) => ((a.flight || "").trim() || a.hex).toUpperCase() },
+  type: { first: 1, value: (a) => a.t || null },
   alt: { first: -1, value: (a) => (a.alt_baro === "ground" ? 0 : Number.isFinite(a.alt_baro) ? a.alt_baro : null) },
   gs: { first: -1, value: (a) => (Number.isFinite(a.gs) ? a.gs : null) },
   dist: { first: 1, value: (a) => distanceNm(a) },
@@ -473,13 +477,17 @@ function listRow(a) {
   const distance = distanceNm(a);
   const cells = [
     COLUMNS.name.value(a),
+    a.t || "",
     a.alt_baro === "ground" ? "ground" : Number.isFinite(a.alt_baro) ? a.alt_baro.toLocaleString("en") : "",
     Number.isFinite(a.gs) ? Math.round(a.gs).toString() : "",
     distance === null ? "" : distance.toFixed(distance < 10 ? 1 : 0),
     block && block[3] ? block[3].toUpperCase() : "",
   ];
   for (const text of cells) row.insertCell().textContent = text;
-  if (block) row.cells[4].title = block[2];
+  const names = [a.r, a.ownOp].filter(Boolean).join(", ");  // the database's
+  if (names) row.cells[0].title = names;
+  if (a.desc) row.cells[1].title = a.desc;
+  if (block) row.cells[5].title = block[2];
   if (hasPosition(a)) {
     row.tabIndex = 0;
     row.addEventListener("click", () => select(a.hex, { pan: true }));
