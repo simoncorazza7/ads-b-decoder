@@ -1,0 +1,12 @@
+# A watchlist for `adsb run --watch FILE` (adsb/watch.py explains the rules).
+# Copy it to watchlist.txt and make it yours. One rule per line; every
+# condition on a line must hold; * and ? as in file names; case doesn't matter.
+
+squawk 7[567]00               # hijack, radio failure, emergency
+military                      # flagged in the aircraft database
+type A388                     # the A380
+type B74?                     # 747s
+type A124                     # the An-124
+type CONC                     # just in case
+flight ACA* type B77?         # an Air Canada 777
+reg C-F*                      # Canadian registrations

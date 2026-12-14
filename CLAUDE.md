@@ -74,6 +74,7 @@ rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/da
 python -m adsb run --rtlsdr --json public/data     # live, straight from the dongle (--gain, --ppm, --device-index)
 python -m adsb run --ifile data/bench60.bin --log data/sightings.jsonl   # a line per aircraft as it leaves
 python -m adsb sightings data/sightings.jsonl       # the log summed up: days, types, airlines, farthest
+python -m adsb run --stdin --watch watchlist.txt    # alert when a watched aircraft is heard (watchlist.example.txt)
 python -m adsb check --rtlsdr                       # receiver health: noise floor, clipping, messages, hints (or --ifile)
 python -m adsb record --seconds 60 --out data/first.bin   # the dongle's raw samples, to replay with --ifile
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
@@ -113,6 +114,7 @@ adsb/
   countries.py    the country an ICAO address belongs to; blocks in adsb/data/icao_ranges.csv
   aircraftdb.py   registration, type and operator by address, from tar1090-db's aircraft.csv.gz
   sightings.py    the sightings log (`run --log`) summed up, for `adsb sightings`
+  watch.py        the watchlist (`run --watch`): rules by type, callsign, registration, flags, ...
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
   stats.py        stats.json as dump1090-fa writes it: samples, preambles, signal, CPR outcomes, tracks, CPU
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry

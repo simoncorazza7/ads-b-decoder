@@ -46,6 +46,9 @@ samples to the map, explained in the code and checked against the established to
   lowest and highest altitude, closest and farthest distance. `adsb sightings` sums it
   up: aircraft per day, the most common types, airlines and countries, the farthest and
   highest catches, the regulars and any emergency squawks.
+- **Watches for you:** with `--watch FILE`, a line as soon as an aircraft on your
+  watchlist is heard: an A380, a military aircraft, a Canadian registration, an
+  emergency squawk. `watchlist.example.txt` is a start.
 - **Feeds other software:** dump1090-style `aircraft.json` and `history_N.json` (for
   LED flight displays, SkyAware, tar1090 and similar), dump1090-fa's `stats.json` (signal, noise, message and position counts per
   minute), antirez's older `data.json`, SBS-1 on port 30003 (for Virtual Radar Server

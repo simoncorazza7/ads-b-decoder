@@ -64,6 +64,7 @@ from adsb.sightings import format_summary, read_log, summarize
 from adsb.stats import CpuMeter, ReceiverStats, SampleMeter
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
 from adsb.tracker import METERS_PER_NM, Aircraft, Declination, Fix, Tracker, great_circle_m, replay
+from adsb.watch import Watcher, Watchlist, WatchlistError, alert_text
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -279,6 +280,13 @@ def _run(args: argparse.Namespace) -> int:
     if args.wall_clock and args.ifile and not args.realtime:
         print("adsb run: --wall-clock needs --realtime", file=sys.stderr)
         return 2
+    watchlist: Watchlist | None = None
+    if args.watch:
+        try:
+            watchlist = Watchlist.load(args.watch)
+        except (OSError, WatchlistError) as error:
+            print(f"adsb run: watchlist {args.watch}: {error}", file=sys.stderr)
+            return 2
     log: IO[str] | None = None
     if args.log:
         try:  # appended to, so one log can span many runs
@@ -351,6 +359,21 @@ def _run(args: argparse.Namespace) -> int:
 
         tracker.on_expire = log_sighting
 
+    # The watchlist (watch.py): an alert line on stderr as each rule first matches.
+    watcher = Watcher(watchlist, countries) if watchlist else None
+
+    def alert(now_s: float) -> None:
+        assert watcher is not None
+        for a, rule in watcher.check(tracker.aircraft.values()):
+            clock = wall is not None or args.wall_clock
+            when = (
+                datetime.fromtimestamp(epoch_s() + now_s).strftime("%H:%M:%S")
+                if clock
+                else f"{now_s:.1f} s"
+            )
+            text = alert_text(a, rule, when=when, receiver=receiver, countries=countries)
+            print(f"adsb run: watch: {text}", file=sys.stderr, flush=True)
+
     # Receiver statistics (stats.py): what the input, the demodulator and the
     # tracker count, gathered at each snapshot into stats.json's periods.
     samples, cpu, preambles = SampleMeter(), CpuMeter(), demod.PreambleCounts()
@@ -411,6 +434,8 @@ def _run(args: argparse.Namespace) -> int:
             write_json_atomic(args.json / "range.json", outline.to_json())
         if args.interactive:
             print(CLEAR_SCREEN + render_table(tracker, now_s, countries), flush=True)
+        if watcher is not None:
+            alert(now_s)
         if wall:
             monitor = monitor or LiveMonitor(epoch_s(), dropped_blocks=source.dropped_blocks)
             for line in monitor.lines(tracker, now_s):
@@ -556,6 +581,12 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         type=Path,
         metavar="FILE",
         help="aircraft.csv.gz for registrations and types (default: config.toml's aircraft_db)",
+    )
+    p.add_argument(
+        "--watch",
+        type=Path,
+        metavar="FILE",
+        help="a watchlist: alert on stderr when a matching aircraft is heard (adsb/watch.py)",
     )
     p.add_argument(
         "--log",
