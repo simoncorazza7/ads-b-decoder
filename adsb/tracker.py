@@ -221,6 +221,22 @@ class Aircraft:
     rejections: int = 0
     reliable_df11: int = 0  # clean DF11s and DF17s heard, for track reliability
     reliable_df17: int = 0
+    # For the sightings log (output.sighting_json): the extremes over the whole visit.
+    first_seen_s: float | None = None  # None: when last seen (set on creation)
+    alt_min_ft: int | None = None
+    alt_max_ft: int | None = None
+    range_min_nm: float | None = None  # distance from the receiver, when it is known
+    range_max_nm: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.first_seen_s is None:
+            self.first_seen_s = self.last_seen_s
+
+    def set_altitude(self, alt_ft: int, t_s: float) -> None:
+        """A barometric altitude heard at t_s, from ADS-B or a reply."""
+        self.alt_baro_ft, self.alt_baro_t_s = alt_ft, t_s
+        self.alt_min_ft = alt_ft if self.alt_min_ft is None else min(self.alt_min_ft, alt_ft)
+        self.alt_max_ft = alt_ft if self.alt_max_ft is None else max(self.alt_max_ft, alt_ft)
 
     @property
     def reliable(self) -> bool:
@@ -289,12 +305,15 @@ class Tracker:
         expiry_s: float = 60.0,
         declination: Declination | None = None,
         on_fix: FixHandler | None = None,
+        on_expire: Callable[["Aircraft"], None] | None = None,
     ) -> None:
         """`declination` turns BDS 6,0's magnetic heading into a true one; without
         it there is temperature but no wind. `on_fix` is called with each position
-        the tracker accepts (coverage.py's range outline counts them)."""
+        the tracker accepts (coverage.py's range outline counts them), and
+        `on_expire` with each aircraft as it is forgotten (the sightings log)."""
         self.declination = declination
         self.on_fix = on_fix
+        self.on_expire = on_expire
         self.receiver = receiver
         self.max_range_nm = max_range_nm
         self.expiry_s = expiry_s
@@ -354,7 +373,7 @@ class Tracker:
                     aircraft.track_deg = payload.track_deg
             else:
                 if payload.alt_baro_ft is not None:
-                    aircraft.alt_baro_ft, aircraft.alt_baro_t_s = payload.alt_baro_ft, d.t_s
+                    aircraft.set_altitude(payload.alt_baro_ft, d.t_s)
                 if payload.alt_geom_ft is not None:
                     aircraft.gnss_height = (d.t_s, payload.alt_geom_ft)
             fix = self._position(aircraft, payload, d.t_s)
@@ -404,7 +423,7 @@ class Tracker:
     def _reply(aircraft: Aircraft, reply: ReplyAltitude | Identity, t_s: float) -> None:
         if isinstance(reply, ReplyAltitude):
             if reply.alt_baro_ft is not None:
-                aircraft.alt_baro_ft, aircraft.alt_baro_t_s = reply.alt_baro_ft, t_s
+                aircraft.set_altitude(reply.alt_baro_ft, t_s)
         else:
             aircraft.squawk = reply.squawk
 
@@ -524,7 +543,16 @@ class Tracker:
                 continue
             self.stats["tracks_single_message"] += aircraft.messages == 1
             self.stats["tracks_unreliable"] += not aircraft.reliable
+            if self.on_expire is not None:
+                self.on_expire(aircraft)
         self.aircraft = kept
+
+    def forget_all(self) -> None:
+        """Forget every aircraft, handing each to on_expire: the end of a run."""
+        for key in sorted(self.aircraft):
+            if self.on_expire is not None:
+                self.on_expire(self.aircraft[key])
+        self.aircraft = {}
 
     @staticmethod
     def _vertical(aircraft: Aircraft, v: GroundVelocity | AirVelocity, t_s: float) -> None:
@@ -619,6 +647,11 @@ class Tracker:
             self.stats[f"cpr_local_{relative}_relative"] += 1
         aircraft.position, aircraft.rejections = fix, 0
         aircraft.pos_nic, aircraft.pos_rc = integrity
+        if self.receiver is not None:
+            range_nm = great_circle_m(*self.receiver, fix.lat_deg, fix.lon_deg) / METERS_PER_NM
+            low, high = aircraft.range_min_nm, aircraft.range_max_nm
+            aircraft.range_min_nm = range_nm if low is None else min(low, range_nm)
+            aircraft.range_max_nm = range_nm if high is None else max(high, range_nm)
         return fix
 
     def _surface_pair_reference(self, last: Fix | None) -> tuple[float, float] | None:

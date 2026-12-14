@@ -52,6 +52,7 @@ from adsb.output import (
     legacy_data_json,
     receiver_json,
     render_table,
+    sighting_json,
     write_json_atomic,
     write_text_atomic,
 )
@@ -60,7 +61,7 @@ from adsb.scenario import from_messages, random_aircraft, schedule, write_truth
 from adsb.serve import DEFAULT_HOST, DEFAULT_PORT, display_url, make_server
 from adsb.stats import CpuMeter, ReceiverStats, SampleMeter
 from adsb.synth import HI_RATE_HZ, amplitude_for_snr, render
-from adsb.tracker import METERS_PER_NM, Declination, Fix, Tracker, great_circle_m, replay
+from adsb.tracker import METERS_PER_NM, Aircraft, Declination, Fix, Tracker, great_circle_m, replay
 
 # --- the demodulator ------------------------------------------------------------
 
@@ -257,6 +258,13 @@ def _run(args: argparse.Namespace) -> int:
     if args.wall_clock and args.ifile and not args.realtime:
         print("adsb run: --wall-clock needs --realtime", file=sys.stderr)
         return 2
+    log: IO[str] | None = None
+    if args.log:
+        try:  # appended to, so one log can span many runs
+            log = args.log.open("a", encoding="utf-8")
+        except OSError as error:
+            print(f"adsb run: cannot write {args.log}: {error}", file=sys.stderr)
+            return 1
     sbs = _Feed.open("SBS", args.sbs, args.sbs_port, args.sbs_host)
     if sbs is None:
         return 1
@@ -311,6 +319,15 @@ def _run(args: argparse.Namespace) -> int:
         tracker.on_fix = lambda a, fix: outline.add(
             fix.lat_deg, fix.lon_deg, a.alt_baro_ft, epoch_s() + fix.t_s
         )
+
+    # The sightings log: each aircraft's visit, as it is forgotten (output.sighting_json).
+    if log is not None:
+
+        def log_sighting(a: Aircraft) -> None:
+            log.write(json.dumps(sighting_json(a, epoch_s(), countries)) + "\n")
+            log.flush()
+
+        tracker.on_expire = log_sighting
 
     # Receiver statistics (stats.py): what the input, the demodulator and the
     # tracker count, gathered at each snapshot into stats.json's periods.
@@ -402,6 +419,9 @@ def _run(args: argparse.Namespace) -> int:
         f" ({with_position} with a position) at the end of {last_s:.1f} s",
         file=sys.stderr,
     )
+    if log is not None:
+        tracker.forget_all()  # those still here at the end go in the log too
+        log.close()
     return 0
 
 
@@ -509,6 +529,12 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         "--json", type=Path, metavar="DIR", help="write DIR/aircraft.json every second of signal"
     )
     p.add_argument("--interactive", action="store_true", help="show a table of aircraft")
+    p.add_argument(
+        "--log",
+        type=Path,
+        metavar="FILE",
+        help="add a line to FILE for each aircraft as it leaves: the sightings log (JSON Lines)",
+    )
     p.add_argument(
         "--receiver",
         type=_lat_lon,

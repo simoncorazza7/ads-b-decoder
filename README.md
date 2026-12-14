@@ -37,10 +37,13 @@ samples to the map, explained in the code and checked against the established to
   position can be trusted (NIC and its containment radius, NACp, SIL), as readsb
   reports it.
 - **Shows them:** a terminal table, and a Leaflet web map with icons rotated to track
-  and coloured by altitude, trails, range rings, the receiver's coverage outline, and a
+  and coloured by altitude, trails (the last hour for the aircraft you pick), range
+  rings, the receiver's coverage outline, the message rate and signal level, and a
   sortable aircraft list beside the map.
-- **Feeds other software:** dump1090-style `aircraft.json` (for LED flight displays and
-  similar), dump1090-fa's `stats.json` (signal, noise, message and position counts per
+- **Keeps a log:** with `--log`, one line per aircraft heard: callsign, country, when,
+  lowest and highest altitude, closest and farthest distance.
+- **Feeds other software:** dump1090-style `aircraft.json` and `history_N.json` (for
+  LED flight displays, SkyAware, tar1090 and similar), dump1090-fa's `stats.json` (signal, noise, message and position counts per
   minute), antirez's older `data.json`, SBS-1 on port 30003 (for Virtual Radar Server
   and friends) and Beast binary on port 30005 (for readsb, tar1090 and the like).
 - **Makes its own test signals:** a synthesiser writes realistic radio files with

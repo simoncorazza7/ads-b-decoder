@@ -285,6 +285,36 @@ def _antirez_degrees(track_deg: float | None) -> int:
     return whole + 360 if whole < 0 else whole
 
 
+def sighting_json(
+    a: Aircraft, epoch_s: float, countries: AddressBlocks | None = None
+) -> dict[str, Any]:
+    """One line of the sightings log (`run --log`): an aircraft's whole visit, written
+    when it is forgotten. hex, flight (stripped), category and squawk as in
+    aircraft.json; the country it is registered in; first_seen and last_seen (Unix
+    time live, file time otherwise, as "now"); messages; alt_min and alt_max (ft,
+    barometric); r_min and r_max (NM from the receiver, 1 decimal). What was never
+    heard is left out."""
+    data: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
+    if a.callsign:
+        data["flight"] = a.callsign
+    if a.category is not None:
+        data["category"] = a.category
+    if a.squawk is not None:
+        data["squawk"] = a.squawk
+    block = countries.country(a.key) if countries and not a.key & NON_ICAO else None
+    if block is not None:
+        data["country"] = block.country
+    first_s = a.first_seen_s if a.first_seen_s is not None else a.last_seen_s
+    data["first_seen"] = round(epoch_s + first_s, 1)
+    data["last_seen"] = round(epoch_s + a.last_seen_s, 1)
+    data["messages"] = a.messages
+    if a.alt_min_ft is not None and a.alt_max_ft is not None:
+        data["alt_min"], data["alt_max"] = a.alt_min_ft, a.alt_max_ft
+    if a.range_min_nm is not None and a.range_max_nm is not None:
+        data["r_min"], data["r_max"] = round(a.range_min_nm, 1), round(a.range_max_nm, 1)
+    return data
+
+
 def receiver_json(
     receiver: tuple[float, float] | None, refresh_s: float, history: int = 0
 ) -> dict[str, Any]:

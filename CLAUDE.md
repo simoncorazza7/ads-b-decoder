@@ -67,6 +67,7 @@ python -m adsb serve                                # the web map at http://127.
 python -m adsb serve --host 0.0.0.0                 # the same to the network, e.g. an LED display (docs/led_display.md)
 rtl_sdr -f 1090000000 -s 2000000 - | python -m adsb run --stdin --json public/data   # live (M8); pipe in cmd or WSL
 python -m adsb run --rtlsdr --json public/data     # live, straight from the dongle (--gain, --ppm, --device-index)
+python -m adsb run --ifile data/bench60.bin --log data/sightings.jsonl   # a line per aircraft as it leaves
 python -m adsb check --rtlsdr                       # receiver health: noise floor, clipping, messages, hints (or --ifile)
 python -m adsb record --seconds 60 --out data/first.bin   # the dongle's raw samples, to replay with --ifile
 python docs/m4_synthetic.py                         # M4 evidence: 20 dB criterion and SNR plot (~6 min)
