@@ -486,15 +486,22 @@ class LiveMonitor:
         return out
 
 
-TABLE_COLUMNS = (
-    "HEX     FLIGHT    ALT    GS   TRK      LAT        LON  SQWK   MSGS  SEEN  RSSI CTRY"
-)
+def _table_row(*cells: object) -> str:
+    """One line of render_table: the header and every row share these widths."""
+    address, flight, *right = (str(c) for c in cells)
+    widths = (6, 5, 5, 9, 10, 6, 5, 6, 5, 5, 4)  # ALT to CTRY, right-aligned
+    cells_right = (f"{c:>{w}}" for c, w in zip(right, widths, strict=True))
+    return f"{address:<7} {flight:<8} " + " ".join(cells_right)
+
+
+TABLE_COLUMNS = _table_row(*"HEX FLIGHT ALT GS TRK LAT LON DIST SQWK MSGS SEEN RSSI CTRY".split())
 
 
 def render_table(tracker: Tracker, now_s: float, countries: AddressBlocks | None = None) -> str:
     """A plain-text table of the tracked aircraft, for --interactive. With the
     address blocks (countries.py), the last column is each aircraft's country of
-    registration, as its two-letter code."""
+    registration, as its two-letter code. DIST is the distance from the receiver
+    (NM), when its location is known."""
     rows = [TABLE_COLUMNS, "-" * len(TABLE_COLUMNS)]
     for key in sorted(tracker.aircraft):
         a = tracker.aircraft[key]
@@ -504,13 +511,29 @@ def render_table(tracker: Tracker, now_s: float, countries: AddressBlocks | None
         track = "" if a.track_deg is None else f"{a.track_deg:.0f}"
         lat = "" if a.position is None else f"{a.position.lat_deg:.4f}"
         lon = "" if a.position is None else f"{a.position.lon_deg:.4f}"
+        dist = ""
+        if a.position is not None and tracker.receiver is not None:
+            here = (a.position.lat_deg, a.position.lon_deg)
+            dist = f"{great_circle_m(*tracker.receiver, *here) / METERS_PER_NM:.1f}"
         rssi = "" if a.rssi_dbfs is None else f"{a.rssi_dbfs:.1f}"
         seen = f"{now_s - a.last_seen_s:.0f}"
         block = countries.country(key) if countries else None
         country = (block.code or "").upper() if block else ""
         rows.append(
-            f"{address:<7} {a.callsign or '':<8} {alt:>6} {gs:>5} {track:>5} "
-            f"{lat:>9} {lon:>10} {a.squawk or '':>5} {a.messages:>6} {seen:>5} {rssi:>5}"
-            f" {country:>4}"
+            _table_row(
+                address,
+                a.callsign or "",
+                alt,
+                gs,
+                track,
+                lat,
+                lon,
+                dist,
+                a.squawk or "",
+                a.messages,
+                seen,
+                rssi,
+                country,
+            )
         )
     return "\n".join(rows)

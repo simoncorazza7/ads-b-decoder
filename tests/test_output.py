@@ -643,3 +643,13 @@ def test_no_distance_without_a_receiver_or_a_position() -> None:
     tracker = Tracker(receiver=(52.0, 4.5))
     tracker.aircraft[1] = Aircraft(key=1, last_seen_s=1.0)
     assert "r_dir" not in aircraft_json(tracker, now_s=2.0)["aircraft"][0]
+
+
+def test_the_table_gives_each_aircrafts_distance_from_the_receiver() -> None:
+    tracker = Tracker(receiver=(52.0, 4.5))
+    tracker.aircraft[1] = Aircraft(key=1, last_seen_s=1.0, position=Fix(53.0, 4.5, 1.0))
+    tracker.aircraft[2] = Aircraft(key=2, last_seen_s=1.0)  # no position yet
+    header, _, placed, unplaced = render_table(tracker, 2.0).splitlines()
+    end = header.index("DIST") + len("DIST")  # the column is right-aligned under its name
+    assert placed[:end].endswith(" 60.0")  # 1 degree of latitude, in NM
+    assert unplaced[:end].endswith("    ")
