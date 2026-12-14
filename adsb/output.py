@@ -156,6 +156,7 @@ def _aircraft_entry(
     entry: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
     if a.callsign is not None:
         entry["flight"] = a.callsign.ljust(8)
+    entry.update(_database_keys(a, readsb_order=True))
     if a.on_ground:
         entry["alt_baro"] = "ground"  # readsb's word for an aircraft on the ground
     elif a.alt_baro_ft is not None:
@@ -285,6 +286,25 @@ def _antirez_degrees(track_deg: float | None) -> int:
     return whole + 360 if whole < 0 else whole
 
 
+def _database_keys(a: Aircraft, *, readsb_order: bool = False) -> dict[str, Any]:
+    """What the aircraft database says, under readsb's names, the known ones only:
+    r, t, dbFlags (if not 0), desc, ownOp and year (aircraft.json has readsb's
+    order, with its long-type option); the sightings log leaves out the flags."""
+    info = a.info
+    if info is None:
+        return {}
+    keys: dict[str, Any] = {}
+    for name, value in (("r", info.registration), ("t", info.type_code)):
+        if value:
+            keys[name] = value
+    if readsb_order and info.flags:
+        keys["dbFlags"] = info.flags
+    for name, value in (("desc", info.description), ("ownOp", info.owner), ("year", info.year)):
+        if value:
+            keys[name] = value
+    return keys
+
+
 def sighting_json(
     a: Aircraft, epoch_s: float, countries: AddressBlocks | None = None
 ) -> dict[str, Any]:
@@ -297,6 +317,7 @@ def sighting_json(
     data: dict[str, Any] = {"hex": ("~" if a.key & NON_ICAO else "") + f"{a.key & 0xFFFFFF:06x}"}
     if a.callsign:
         data["flight"] = a.callsign
+    data.update(_database_keys(a))
     if a.category is not None:
         data["category"] = a.category
     if a.squawk is not None:

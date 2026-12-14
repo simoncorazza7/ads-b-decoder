@@ -30,6 +30,7 @@ def test_defaults_match_claude_md() -> None:
     assert cfg["tracker"]["cpr_pair_max_age_s"] == 10
     assert cfg["tracker"]["aircraft_expiry_s"] == 60
     assert cfg["tracker"]["max_range_nm"] == 300
+    assert cfg["tracker"]["aircraft_db"] == "data/aircraft-db/aircraft.csv.gz"
     assert cfg["output"]["json_interval_s"] == 1
     assert cfg["output"]["json_dir"] == "public/data"
 
@@ -72,6 +73,7 @@ def test_loader_reads_the_defaults(tmp_path: Path) -> None:
         json_dir="public/data",
         json_interval_s=1,
         receiver=None,
+        aircraft_db="data/aircraft-db/aircraft.csv.gz",
     )
 
 

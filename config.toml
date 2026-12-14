@@ -13,6 +13,9 @@ cpr_pair_max_age_s = 10
 aircraft_expiry_s = 60
 # Refuse positions further than this from the receiver (when its location is known).
 max_range_nm = 300
+# Registration, type and operator by address (adsb/aircraftdb.py), if it is there:
+# `python data/fetch_aircraft_db.py` fetches it. Relative to where `adsb` runs.
+aircraft_db = "data/aircraft-db/aircraft.csv.gz"
 
 [output]
 json_dir = "public/data"

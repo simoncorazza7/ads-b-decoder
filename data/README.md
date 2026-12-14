@@ -98,3 +98,29 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## aircraft-db/aircraft.csv.gz
+
+The aircraft database: registration, type, description, year built and owner or
+operator for about 650,000 ICAO addresses (`adsb/aircraftdb.py` reads it). With
+it, `run` adds readsb's `r`, `t`, `dbFlags`, `desc`, `ownOp` and `year` to
+aircraft.json, the map shows them, and the sightings log names each aircraft.
+Without it, everything else works as before.
+
+| | |
+|---|---|
+| Source | <https://github.com/wiedehopf/tar1090-db>, `csv` branch, the file readsb and tar1090 use |
+| URL | <https://github.com/wiedehopf/tar1090-db/raw/refs/heads/csv/aircraft.csv.gz> |
+| Data from | Mictronics' aircraft database (<https://www.mictronics.de/aircraft-database/>) |
+| Size | about 9 MB gzipped, 34 MB unpacked (2026-12-14: 650,006 entries) |
+| Licence | none stated in the repository; fetched for personal use, never committed |
+
+```
+python data/fetch_aircraft_db.py
+```
+
+downloads it to `data/aircraft-db/` (gitignored). It changes about weekly, so
+there is no SHA-256 to check; instead the script checks that the download
+unpacks and is made of database lines before replacing the copy there. Run it
+again now and then for newer entries.
+

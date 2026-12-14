@@ -23,6 +23,7 @@ class Config:
     json_dir: str
     json_interval_s: float
     receiver: tuple[float, float] | None  # (lat_deg, lon_deg), from config.local.toml only
+    aircraft_db: str = ""  # path of aircraft.csv.gz (aircraftdb.py); "" for none
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -66,4 +67,5 @@ def load_config(directory: Path | str | None = None) -> Config:
         json_dir=merged["output"]["json_dir"],
         json_interval_s=merged["output"]["json_interval_s"],
         receiver=_receiver(merged.get("receiver")),
+        aircraft_db=merged["tracker"].get("aircraft_db", ""),
     )

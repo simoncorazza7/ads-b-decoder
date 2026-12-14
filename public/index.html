@@ -296,9 +296,23 @@ function selectedAltitude(a) {
   return "-";
 }
 
+// From the aircraft database (adsb/aircraftdb.py), under readsb's names: the type
+// designator and description, the year built, and whether it is military.
+function aircraftType(a) {
+  const parts = [];
+  if (a.desc) parts.push(a.desc);
+  if (a.t) parts.push(a.desc ? `(${a.t})` : a.t);
+  if (a.year) parts.push(`built ${a.year}`);
+  if (a.dbFlags & 1) parts.push("· military");
+  return parts.join(" ") || "-";
+}
+
 function detailsTable(a) {
   const rows = [
     ["Address", a.hex.toUpperCase()],
+    ["Registration", a.r || "-"],
+    ["Aircraft", aircraftType(a)],
+    ["Operator", a.ownOp || "-"],
     ["Registered in", countryOf(a.hex) || "-"],
     ["Callsign", (a.flight || "").trim() || "-"],
     ["Squawk", a.squawk || "-"],

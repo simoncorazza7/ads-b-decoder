@@ -32,6 +32,7 @@ from typing import IO
 import numpy as np
 
 from adsb import __version__, demod, rtlsdr
+from adsb.aircraftdb import AircraftDatabase
 from adsb.beast import beast_frame
 from adsb.config import load_config
 from adsb.countries import AddressBlocks
@@ -173,6 +174,25 @@ def _input(args: argparse.Namespace, command: str) -> _Input | None:
     return _Input(read_chunks(args.ifile), live=False)
 
 
+def _aircraft_database(path: Path | str | None, command: str) -> AircraftDatabase | None:
+    """The aircraft database at `path` (aircraftdb.py), or None, having said why."""
+    if not path:
+        return None
+    path = Path(path)
+    if not path.is_file():
+        print(
+            f"adsb {command}: no aircraft database at {path}, so no registrations or types"
+            " (python data/fetch_aircraft_db.py fetches it)",
+            file=sys.stderr,
+        )
+        return None
+    database = AircraftDatabase.load(path)
+    print(
+        f"adsb {command}: aircraft database: {len(database):,} aircraft ({path})", file=sys.stderr
+    )
+    return database
+
+
 def _open_receiver(args: argparse.Namespace, command: str) -> rtlsdr.Receiver | None:
     """The dongle, opened and tuned, or None (having said why) if it can't be."""
     settings = rtlsdr.Settings(args.device_index, args.gain, args.ppm)
@@ -287,6 +307,7 @@ def _run(args: argparse.Namespace) -> int:
         max_range_nm=config.max_range_nm if config else 300.0,
         expiry_s=config.aircraft_expiry_s if config else 60.0,
         declination=_declination(),
+        database=_aircraft_database(args.aircraft_db or (config and config.aircraft_db), "run"),
     )
     interval_s = config.json_interval_s if config else 1.0
     countries = AddressBlocks.load()
@@ -529,6 +550,12 @@ def _add_run(sub: argparse._SubParsersAction) -> None:
         "--json", type=Path, metavar="DIR", help="write DIR/aircraft.json every second of signal"
     )
     p.add_argument("--interactive", action="store_true", help="show a table of aircraft")
+    p.add_argument(
+        "--aircraft-db",
+        type=Path,
+        metavar="FILE",
+        help="aircraft.csv.gz for registrations and types (default: config.toml's aircraft_db)",
+    )
     p.add_argument(
         "--log",
         type=Path,

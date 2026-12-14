@@ -83,6 +83,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from adsb.aircraftdb import AircraftDatabase, AircraftInfo
 from adsb.bits import bits, me_bits
 from adsb.decode import DF18_ADSB_CFS, Payload, decode_message
 from adsb.decode.commb import (
@@ -221,6 +222,7 @@ class Aircraft:
     rejections: int = 0
     reliable_df11: int = 0  # clean DF11s and DF17s heard, for track reliability
     reliable_df17: int = 0
+    info: AircraftInfo | None = None  # what the aircraft database says (aircraftdb.py)
     # For the sightings log (output.sighting_json): the extremes over the whole visit.
     first_seen_s: float | None = None  # None: when last seen (set on creation)
     alt_min_ft: int | None = None
@@ -306,11 +308,15 @@ class Tracker:
         declination: Declination | None = None,
         on_fix: FixHandler | None = None,
         on_expire: Callable[["Aircraft"], None] | None = None,
+        database: AircraftDatabase | None = None,
     ) -> None:
         """`declination` turns BDS 6,0's magnetic heading into a true one; without
         it there is temperature but no wind. `on_fix` is called with each position
         the tracker accepts (coverage.py's range outline counts them), and
-        `on_expire` with each aircraft as it is forgotten (the sightings log)."""
+        `on_expire` with each aircraft as it is forgotten (the sightings log).
+        With the aircraft database, each aircraft is looked up when first heard,
+        as readsb does (aircraft.c updateTypeReg)."""
+        self.database = database
         self.declination = declination
         self.on_fix = on_fix
         self.on_expire = on_expire
@@ -330,6 +336,7 @@ class Tracker:
         aircraft = self.aircraft.get(key)
         if aircraft is None:
             aircraft = self.aircraft[key] = Aircraft(key=key, last_seen_s=d.t_s)
+            aircraft.info = self.lookup(key)
             self.stats["tracks_all"] += 1
         aircraft.messages += 1
         if d.message.confirms_address:
@@ -546,6 +553,12 @@ class Tracker:
             if self.on_expire is not None:
                 self.on_expire(aircraft)
         self.aircraft = kept
+
+    def lookup(self, key: int) -> AircraftInfo | None:
+        """The database's entry for an aircraft key; none for a non-ICAO address."""
+        if self.database is None or key & NON_ICAO:
+            return None
+        return self.database.lookup(key)
 
     def forget_all(self) -> None:
         """Forget every aircraft, handing each to on_expire: the end of a run."""

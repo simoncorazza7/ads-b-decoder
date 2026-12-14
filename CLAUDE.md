@@ -47,6 +47,7 @@ py -3.14 -m venv .venv                              # macOS/Linux: python3 -m ve
 pip install -e ".[dev,fast]"                        # fast = Numba, for the M6 fast path
 pip install -e ".[sdr]"                             # sdr = pyrtlsdr, for --rtlsdr (M8); also needs librtlsdr
 python data/fetch_modes1.py                         # the test recording, checked by SHA-256 (data/README.md)
+python data/fetch_aircraft_db.py                    # registrations and types by address (optional; data/README.md)
 adsb --version                                      # `adsb` is pip's command for `python -m adsb`
 pytest -q
 pytest -q --hypothesis-profile=thorough             # 5,000 examples per test (~10 min); before ticking a milestone
@@ -105,6 +106,7 @@ adsb/
   geomag.py       World Magnetic Model (declination); coefficients in adsb/data/WMM.COF
   coverage.py     range outline: the farthest position heard in each 5-degree sector
   countries.py    the country an ICAO address belongs to; blocks in adsb/data/icao_ranges.csv
+  aircraftdb.py   registration, type and operator by address, from tar1090-db's aircraft.csv.gz
   health.py       receiver health for `check`: noise floor, clipping, message stats, hints
   stats.py        stats.json as dump1090-fa writes it: samples, preambles, signal, CPR outcomes, tracks, CPU
   tracker.py      aircraft table, CPR pairing, sanity checks, expiry

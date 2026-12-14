@@ -10,6 +10,9 @@ data/*.bin
 # Settings beside recordings made with `python -m adsb record`
 data/*.json
 
+# The aircraft database, fetched by data/fetch_aircraft_db.py (data/README.md)
+data/aircraft-db/
+
 # Ground truth for synthetic files: its positions reveal the receiver location
 data/*.jsonl
 

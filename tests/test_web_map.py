@@ -108,3 +108,12 @@ def test_the_selected_aircraft_shows_its_track_from_the_history_files() -> None:
     assert "history_${" in text and "receiver.history" in text
     track = re.search(r"const TRACK_S = (\d+);", text)
     assert track is not None and int(track.group(1)) == HISTORY_SIZE * HISTORY_INTERVAL_S
+
+
+def test_the_popup_names_the_aircraft_from_the_database() -> None:
+    # readsb's keys from the aircraft database (adsb/aircraftdb.py): registration,
+    # type, description, owner or operator, year, and the military flag (bit 0).
+    text = page()
+    for field in ("r", "t", "desc", "ownOp", "year", "dbFlags"):
+        assert re.search(rf"\ba\.{field}\b", text), field
+    assert "a.dbFlags & 1" in text

@@ -33,7 +33,9 @@ samples to the map, explained in the code and checked against the established to
   temperature at the aircraft's altitude, using NOAA's World Magnetic Model for the
   heading correction.
 - **Tracks aircraft:** an aircraft table with position sanity checks and expiry, the
-  country each is registered in (from ICAO's address blocks), and how far each
+  country each is registered in (from ICAO's address blocks), its registration, type
+  and operator (from the aircraft database tar1090 uses, fetched with
+  `python data/fetch_aircraft_db.py`), and how far each
   position can be trusted (NIC and its containment radius, NACp, SIL), as readsb
   reports it.
 - **Shows them:** a terminal table, and a Leaflet web map with icons rotated to track
