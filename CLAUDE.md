@@ -15,6 +15,10 @@ A from-scratch 1090 MHz decoder. Raw RTL-SDR IQ samples go in; a live aircraft t
    - If you think a referee or test vector is wrong, stop and explain why instead.
    - Documented exceptions, each decided with Simon: GNSS height in TC 20–22 follows dump1090-fa
      and readsb, not pyModeS (see **Altitude** below; decided 2026-12-03).
+   - NIC and Rc follow readsb's compute_nic and compute_rc, not pyModeS 3.6: it reports the
+     supplement bits but not NIC or Rc, and its unused tables differ from readsb in places
+     (TC 7 version 1 without NIC-A: 9 there, readsb 8; TC 16 version 1 with NIC-A but not NIC-B:
+     3 there, readsb 2; some radii). `adsb/decode/integrity.py` explains; decided 2026-12-14.
 4. **Make small, green commits.** Run `pytest` and `ruff check` before every commit. Commit after each passing step, with a message saying what changed and why.
 5. **Explain the tricky parts.** CPR, CRC syndromes, Gillham altitude and the demodulator heuristics each get a docstring that explains the idea and points to the relevant reference section.
 6. **Ask before adding dependencies** beyond the ones listed below.
